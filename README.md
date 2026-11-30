@@ -30,7 +30,7 @@ It combines the three Claude Code building blocks:
         ├─ 1. find all the component's files (templates, partials, SCSS, JS, library entries, preprocess)
         ├─ 2. Figma? build or compare (only when a Figma link is given)
         ├─ 3. ONE parallel batch:  fe-a11y-reviewer │ fe-perf-reviewer │ fe-standards-reviewer │ (fe-visual-qa)
-        ├─ 4. merge → report (.md + .json) in docs/frontend-reviews/
+        ├─ 4. merge → report (.md + .json) in <reportsDir>/<component>-<date>/
         └─ 5. "Fix the N auto-fixable findings?" → /frontend fix
 
 Hooks, always on:  SessionStart (project rules) · PreToolUse (guards) · PostToolUse (scan each edit)
@@ -144,7 +144,10 @@ Every field:
 | `compiled` | Source → compiled-output pairs. Editing a compiled file is blocked when its source exists, and the stop gate flags out-of-date output. Works for separate folders (legacy `dev/scss/` → `css/`) and side-by-side SDC files (`card.pcss` → `card.css`, `card.behavior.js` → `card.js`). `rtlSuffix` covers rtlcss twins like `x-rtl.css`. | see below |
 | `reviewRoots` | Folders that count as "your frontend code" for `review --changed` | `["themes/custom/mytheme/", "modules/custom/"]` |
 | `reviewGate` | `"block"`: Claude must fix new errors before finishing (once per problem set). `"warn"`: only show a summary. | `"block"` |
-| `reportsDir` | Where review reports are written | `"themes/custom/mytheme/docs/frontend-reviews"` |
+| `reportsDir` | Where review reports are written (one folder per component and date, see section 9) | `"themes/custom/mytheme/docs/frontend-reviews"` |
+| `componentDocs` | Where each component's folder (README + `screenshots/`) is written. Optional; defaults to `<theme>/docs/components`. | `"themes/custom/mytheme/docs/components"` |
+| `screenshotWidths` | Widths for page captures, in px. Optional. | `[390, 768, 1440]` |
+| `screenshotChrome` | Chrome/Chromium binary for captures. Optional. | `"/usr/bin/google-chrome"` |
 
 Examples of `compiled`:
 
@@ -319,10 +322,14 @@ Their rules live in `.claude/skills/frontend/references/checklists/` (accessibil
 
 ## 9. Reports and fixing
 
-Each review writes two files to `reportsDir`:
+Each review writes one folder per component and date, `<reportsDir>/<component>-<YYYY-MM-DD>/`, with two files in it:
 
-- `YYYY-MM-DD-<component>.md`: a readable report (summary table per area, a findings table with file:line, issue, fix and auto-fixable, decisions needed, files reviewed)
-- `YYYY-MM-DD-<component>.json`: the same findings, as machine-readable input for `/frontend fix`
+- `report.md`: a readable report (summary table per area, a findings table with file:line, issue, fix and auto-fixable, decisions needed, files reviewed)
+- `report.json`: the same findings, as machine-readable input for `/frontend fix`
+
+Reports written before this layout (flat `YYYY-MM-DD-<component>.json`) are still read by `fix` and by the component doc.
+
+Each component's README (section 6, "Every run also keeps the project's records up to date") is written next to its screenshots in `<componentDocs>/<component>/`, so a component's review, screenshots and doc can be found in one place.
 
 `/frontend fix`:
 1. **Auto-applies** safe fixes: alt/aria/labels, `rel="noopener"`, `|t` on strings, `once()` migration, `defer` on library JS, selector scoping, swapping a literal for an **existing** token, wrong library paths
@@ -396,7 +403,11 @@ Then remove the hook entries from `.claude/settings.json`, or restore `.claude/s
 │       ├── component_files.py            finds every file of a component (SDC + legacy, all custom themes/modules)
 │       ├── fe_scan.py                    fast static scanner (changed lines, branch, or whole file)
 │       ├── changed_files.py              frontend files changed on the branch
-│       └── render_report.py              merged findings JSON → Markdown report
+│       ├── render_report.py              merged findings JSON → Markdown report
+│       ├── component_registry.py         per-project registry: component → Figma node, files, variants
+│       ├── component_doc.py              one folder per component: README with summary, screenshots, review
+│       ├── regression.py                 screenshots vs stored baseline (Pillow tolerant diff, else byte compare)
+│       └── capture.mjs                   full-page screenshots over Chrome DevTools (no npm packages)
 ├── agents/
 │   ├── fe-a11y-reviewer.md
 │   ├── fe-perf-reviewer.md
