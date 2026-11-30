@@ -12,7 +12,7 @@ Read first (skip any that are missing):
 
 - Parse the URL: `fileKey` from `/design/<key>/` or `/file/<key>/`, and `nodeId` from `node-id=12-345` → `12:345`.
 - `mcp__framelink-figma-mcp__get_figma_data` (fileKey, nodeId). If the frame has mobile/tablet/desktop siblings, fetch them as well.
-- `mcp__framelink-figma-mcp__download_figma_images` (PNG, scale 2) for each breakpoint frame into `<theme>/docs/components/screenshots/<name>/figma/`. Also export the real image and SVG assets the design needs (icons → SVG).
+- `mcp__framelink-figma-mcp__download_figma_images` (PNG, scale 2) for each breakpoint frame into `<componentDocs>/<name>/screenshots/figma-<width>.png` (`componentDocs` defaults to `<theme>/docs/components`; the doc generator writes the README next to it). Also export the real image and SVG assets the design needs (icons → SVG).
 - If the MCP isn't connected, stop and tell the user to check `.mcp.json` / `/mcp`.
 
 ## 2. Analyse → intermediate representation
@@ -45,7 +45,7 @@ Show: the component name, Drupal target, new vs. update, reused partials, file l
 
 ## 5. Spec
 
-Write `<theme>/docs/components/<name>.md`:
+Write the spec as `<componentDocs>/<name>/SPEC.md` (the folder also holds the generated `README.md`, which is the single file people read; the spec is the design rationale):
 1. Overview + Figma links + screenshots
 2. Markup outline (BEM block `<name>`, elements, modifiers)
 3. Field → Twig mapping table (legacy) **or** props/slots table + adapter mapping (SDC)
@@ -73,7 +73,7 @@ Before editing `<theme>.libraries.yml`, `<theme>.theme`, or any existing templat
 
 ## 8. Visual QA
 
-Ask the user for a page URL that renders the component (or a node to add it to). Launch the `fe-visual-qa` subagent with the url, selector, Figma PNGs and out dir. Show the verdict per width. Fix major mismatches in the **source** (SCSS/Twig), rebuild, and re-run (max 2 rounds).
+Ask the user for a page URL that renders the component (or a node to add it to). Launch the `fe-visual-qa` subagent with the url, selector, Figma PNGs (`<componentDocs>/<name>/screenshots/figma-*.png`) and out dir (the same `screenshots/` folder, `current-<width>.png`). Show the verdict per width. Fix major mismatches in the **source** (SCSS/Twig), rebuild, and re-run (max 2 rounds).
 
 ### Gate 5 (`AskUserQuestion`)
 Accept / fix the remaining minor items / stop.

@@ -52,5 +52,8 @@
   ],
   "reviewRoots": ["themes/custom/mytheme/", "modules/custom/"],
   "reviewGate": "block",
-  "reportsDir": "themes/custom/mytheme/docs/frontend-reviews"
+  "reportsDir": "themes/custom/mytheme/docs/frontend-reviews",
+  "componentDocs": "themes/custom/mytheme/docs/components",
+  "screenshotWidths": [390, 768, 1440],
+  "screenshotChrome": "/usr/bin/google-chrome"
 }

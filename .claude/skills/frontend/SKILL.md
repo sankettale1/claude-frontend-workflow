@@ -39,6 +39,7 @@ Routing: if the first word is `build`, `review`, `audit` or `fix`, use that mode
 
 The reviews (accessibility, performance, coding standards) **always** run for every component. Figma and visual QA run **only** when a Figma URL is given.
 
+0. **Registry check**: `python3 .claude/skills/frontend/scripts/component_registry.py lookup "<component>" --json`. The registry is per project (`.claude/frontend-registry.json`), so this works in any project. If the component is recorded, say so in one line (built from node `<id>`, N files, last `<status>`) and reuse that node, so a repeat request updates the component instead of creating a duplicate. If a Figma URL is given and its node differs from the recorded one, ask which is the source (`AskUserQuestion`).
 1. **Resolve the component**: `python3 .claude/skills/frontend/scripts/component_files.py "<component>" --json`. It searches every custom theme and module and returns: SDC components (`components`, with their IDs), templates and partials, adapter templates that use the component (`usedBy`), style/script **sources** (compiled output is excluded), library entries, preprocess functions and the components it uses. Accepts an SDC ID (`mytheme:card`) too. If it matches several SDC components or `tooBroad` is true, ask which one (`AskUserQuestion`, up to 4 options). If the user named several things, run it for each and merge.
 2. **Decide the path** (no question needed when it's obvious):
 
@@ -53,9 +54,16 @@ The reviews (accessibility, performance, coding standards) **always** run for ev
    - `fe-a11y-reviewer`, `fe-perf-reviewer` and `fe-standards-reviewer`: always
    - `fe-visual-qa`: only if there's a Figma URL **and** a page URL (`--url`, or one the user gave earlier)
 
-   Give every agent the same brief: stack, theme path, the component name, the exact `reviewFiles` list, the library names and preprocess functions with line numbers, the spec path (if `<theme>/docs/components/<name>.md` exists), the page URL if any (the perf and a11y agents then also run their runtime checks), and the instruction to return their JSON block. By default reviewers judge **whole files** (this is a component review); with `--changed-only` tell them to judge only lines changed on the branch (`fe_scan.py --base auto`).
+   Give every agent the same brief: stack, theme path, the component name, the exact `reviewFiles` list, the library names and preprocess functions with line numbers, the spec path (`<componentDocs>/<name>/SPEC.md`, if it exists), the page URL if any (the perf and a11y agents then also run their runtime checks), and the instruction to return their JSON block. By default reviewers judge **whole files** (this is a component review); with `--changed-only` tell them to judge only lines changed on the branch (`fe_scan.py --base auto`).
 4. **Merge and report** exactly as in Mode: review steps 4–6, with slug = the component name, `mode: "component"`, and `files` = the resolved list.
 5. **Offer fix**: `AskUserQuestion`: "Fix the N auto-fixable findings now?" with the options Fix now / Show me first / Not now. On "Fix now", run **Mode: fix** with this report, then re-run only the scan (not the agents) to show before/after.
+6. **Screenshots** (only when a page URL is given): capture the component's page at the theme's breakpoints (default `390,768,1440`, or `screenshotWidths` from the config). Use the bundled script with the host Node from `screenshotNode`:
+   `node .claude/skills/frontend/scripts/capture.mjs <url> <componentDocs>/<slug>/screenshots/current <widths> [--chrome <screenshotChrome>]`
+   This writes `current-<width>.png`. Do not capture the whole site; use the page that renders the component.
+7. **Regression**: `python3 .claude/skills/frontend/scripts/regression.py <slug>`. The first capture becomes the baseline. On a later run, any changed width is reported; ask (`AskUserQuestion`): accept as the new baseline (`regression.py <slug> --accept`), or fix the regression. Never accept silently. Without Pillow the check is an exact byte compare, which the result says.
+8. **Registry update**: `python3 .claude/skills/frontend/scripts/component_registry.py upsert "<slug>" --figma-url <url> --files <comma-separated files> --variants <variants> --status <built|updated|reviewed> --note "<one line: what changed and why>"`. Run it after every build, change or review. Variants come from the Figma component set (or the SDC variants); if there are none, omit the flag.
+9. **Component doc**: `python3 .claude/skills/frontend/scripts/component_doc.py <slug> --report <the report .json from step 4>`. This writes one folder per component, `<componentDocs>/<slug>/README.md`, with the summary for stakeholders, Figma node, files, usage, screenshots and regression status, review results and change history. Never edit the README by hand; change the registry or re-run.
+10. **Handoff** (last thing you say): a short paste-ready block for the manager or client: what changed, the status, the open items, the regression result, and the link to the README. Plain language, no file-by-file detail. Then end with the one-line next step the user should take.
 
 ## Mode: build
 
@@ -79,7 +87,7 @@ Then run **Mode: review** on every file you created or changed.
    - `fe-a11y-reviewer`, `fe-perf-reviewer` and `fe-standards-reviewer`
    - Give each one: the stack, theme path, exact file list, the spec path if this came from build mode, and the URL if one is known. Tell them to return their JSON block.
 4. **Merge**: parse the three JSON blocks plus the scan. Dedupe findings with the same file, line and issue (keep the higher severity and note both sources). Sort by critical → major → minor. Drop low-confidence findings you can't confirm by reading the line yourself.
-5. **Report (mandatory, two files)**: first write the merged findings to `<reportsDir>/<YYYY-MM-DD>-<slug>.json` in the shape documented at the top of `scripts/render_report.py` (every finding has severity, area, ref, file, line, issue, fix, autoFixable, sources). Then run `python3 .claude/skills/frontend/scripts/render_report.py <that.json>`, which writes the `.md` report next to it. Never hand-write the `.md`; `fix` mode reads the `.json`.
+5. **Report (mandatory, two files)**: first write the merged findings to `<reportsDir>/<slug>-<YYYY-MM-DD>/report.json` (one folder per component and date; the folder keeps the report, its Markdown and any screenshots together) in the shape documented at the top of `scripts/render_report.py` (every finding has severity, area, ref, file, line, issue, fix, autoFixable, sources). Then run `python3 .claude/skills/frontend/scripts/render_report.py <that.json>`, which writes the `.md` report next to it. Never hand-write the `.md`; `fix` mode reads the `.json`.
 6. **Reply**: a short summary (counts per area, the top 5 issues with `file:line`), the report path, and an offer to run `/frontend fix`.
 
 ## Mode: audit <url>
@@ -90,7 +98,7 @@ Then run **Mode: review** on every file you created or changed.
 
 ## Mode: fix
 
-1. Load the newest `<reportsDir>/*.json`, or the one named.
+1. Load the newest `<reportsDir>/*/report.json` (or `<reportsDir>/*.json` for reports written before the folder layout), or the one named.
 2. **Auto-apply** findings where `autoFixable` is true and the fix stays inside project source files (alt/aria/label attributes, `rel="noopener"`, `|t` on strings, `once()` migration, `defer` on library JS, scoping a selector, replacing a literal with an **existing** token).
 3. **Ask** with `AskUserQuestion` (batch them, up to 4 per question) for anything that changes the design or content: colours that fail contrast, alt text wording, DOM order, new tokens, removing `!important` that may change rendering.
 4. Edit **sources only**. Then ask whether to run the build + cache clear, re-run `fe_scan.py` on the touched files, and show a before/after count.

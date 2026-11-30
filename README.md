@@ -236,6 +236,16 @@ If a name matches several components (e.g. "card"), it asks which one.
 
 The accessibility, performance and standards reviews **always run**. Figma steps run **only** when you give a Figma link.
 
+Every run also keeps the project's records up to date:
+
+1. **Registry** (`.claude/frontend-registry.json`, per project): which component is built from which Figma node, its files and variants. A repeat request updates the component instead of duplicating it.
+2. **Screenshots** (when you give a `--url`): captured at `screenshotWidths` into the component's folder.
+3. **Regression**: each new capture is compared with its baseline. The first capture becomes the baseline; a changed screenshot asks you to accept it or fix it. With Pillow installed the comparison ignores anti-aliasing noise; without it, it's an exact byte compare.
+4. **Component doc**: one folder per component, `<componentDocs>/<component>/README.md` (default `<theme>/docs/components`, set `componentDocs` in the config to change it). It holds the stakeholder summary, the Figma node, files, usage, screenshots with regression status, review results and change history. It is regenerated, never edited by hand.
+5. **Handoff**: the last message is a short block you can paste to a manager or client.
+
+Scripts you can run yourself: `component_registry.py lookup|upsert|list`, `regression.py <component> [--accept]`, `component_doc.py <component>`.
+
 ### Other modes
 
 | Command | Use it for |
