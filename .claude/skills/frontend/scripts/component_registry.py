@@ -19,6 +19,7 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_common import project_root  # noqa: E402
@@ -37,11 +38,12 @@ def parse_figma(url):
     """Return {'fileKey', 'nodeId'} from a Figma link; nodeId uses Figma's '1:2' form."""
     if not url:
         return None
-    key = FILE_KEY.search(url)
-    node = NODE_ID.search(url)
+    decoded = unquote(url)  # links may carry an encoded colon (12%3A345)
+    key = FILE_KEY.search(decoded)
+    node = NODE_ID.search(decoded)
     return {
         'fileKey': key.group(1) if key else None,
-        'nodeId': node.group(1).replace('-', ':').replace('%3A', ':') if node else None,
+        'nodeId': node.group(1).replace('-', ':') if node else None,
         'url': url,
     }
 

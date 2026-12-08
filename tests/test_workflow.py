@@ -1,0 +1,292 @@
+"""Tests for the /frontend workflow scripts and installer.
+
+Standard library only. Run from the repository root:
+
+    python3 -m unittest discover -s tests -v
+
+Pillow is optional: the image-diff tests are skipped when it is not installed.
+Every test works in its own temporary folder, so nothing outside it is touched.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / '.claude' / 'skills' / 'frontend' / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+
+import component_doc  # noqa: E402
+import component_registry  # noqa: E402
+import detect_project  # noqa: E402
+import regression  # noqa: E402
+
+try:
+    import PIL  # noqa: F401
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+
+def make_theme_project(root, theme='acme'):
+    """A Drupal-shaped project with one custom theme (legacy templates, a build script)."""
+    (root / 'web' / 'core').mkdir(parents=True)
+    (root / 'web' / 'core' / 'core.services.yml').write_text('services: {}\n')
+    t = root / 'web' / 'themes' / 'custom' / theme
+    (t / 'templates' / 'paragraphs' / 'Card').mkdir(parents=True)
+    (t / f'{theme}.info.yml').write_text('type: theme\nname: Acme\n')
+    (t / 'package.json').write_text(json.dumps({'name': theme, 'scripts': {'build': 'gulp'}}))
+    return t
+
+
+def make_no_theme_project(root):
+    (root / 'web' / 'core').mkdir(parents=True)
+    (root / 'web' / 'core' / 'core.services.yml').write_text('services: {}\n')
+    return root
+
+
+class RegistryTests(unittest.TestCase):
+    def test_slug_normalises_names(self):
+        for name in ('PricingCard', 'pricing_card', 'Pricing card', 'pricing-card'):
+            self.assertEqual(component_registry.slug(name), 'pricing-card', name)
+
+    def test_figma_node_id_uses_colon_form(self):
+        url = 'https://www.figma.com/design/LKmHfJyVJF6fseUgY0vt4S/UNW?node-id=2057-1244&t=abc'
+        got = component_registry.parse_figma(url)
+        self.assertEqual(got['fileKey'], 'LKmHfJyVJF6fseUgY0vt4S')
+        self.assertEqual(got['nodeId'], '2057:1244')
+
+    def test_figma_encoded_node_id(self):
+        got = component_registry.parse_figma('https://www.figma.com/file/ABC123/x?node-id=12%3A345')
+        self.assertEqual(got['nodeId'], '12:345')
+
+    def test_no_url_gives_none(self):
+        self.assertIsNone(component_registry.parse_figma(None))
+
+
+class DetectTests(unittest.TestCase):
+    def test_theme_project_is_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            cfg = detect_project.detect(root)
+            self.assertEqual(cfg['docroot'], 'web')
+            self.assertEqual(cfg['theme']['path'], 'web/themes/custom/acme')
+            self.assertEqual(cfg['reportsDir'], 'web/themes/custom/acme/docs/frontend-reviews')
+            self.assertNotIn('needsTheme', cfg)
+
+    def test_no_theme_is_flagged_not_guessed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_no_theme_project(root)
+            cfg = detect_project.detect(root)
+            self.assertEqual(cfg['docroot'], 'web')
+            self.assertTrue(cfg['needsTheme'])
+            self.assertIsNone(cfg['theme']['path'])
+            self.assertIsNone(cfg['reportsDir'])
+
+
+class DocTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.theme = make_theme_project(self.root)
+        self.cfg = {'theme': {'path': 'web/themes/custom/acme'},
+                    'reportsDir': 'web/themes/custom/acme/docs/frontend-reviews'}
+        self._write_registry()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_registry(self):
+        reg = {'components': {'pricing-card': {
+            'name': 'pricing-card', 'figma': {'url': 'https://figma.example/x', 'nodeId': '1:2'},
+            'files': ['web/themes/custom/acme/templates/paragraphs/Card/card.html.twig'],
+            'variants': ['default', 'featured'], 'lastStatus': 'built', 'lastDate': '2026-12-01',
+            'notes': ['2026-12-01: first build']}}}
+        p = self.root / '.claude' / 'frontend-registry.json'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(reg))
+
+    def _report(self, findings, mode='component'):
+        d = self.root / self.cfg['reportsDir'] / 'pricing-card-2026-12-01'
+        d.mkdir(parents=True)
+        path = d / 'report.json'
+        path.write_text(json.dumps({'title': 'pricing-card', 'date': '2026-12-01', 'mode': mode,
+                                    'findings': findings}))
+        return path
+
+    def _readme(self):
+        return (self.root / 'web/themes/custom/acme/docs/components/pricing-card/README.md').read_text()
+
+    def test_counts_use_distinct_letters(self):
+        counts = {'a11y': {'major': 2, 'minor': 3}}
+        self.assertEqual(component_doc.fmt_counts(counts), 'a11y M2, a11y m3')
+
+    def test_critical_is_the_next_step(self):
+        report = self._report([{'severity': 'critical', 'area': 'a11y', 'file': 'x', 'issue': 'i', 'fix': 'f'}])
+        component_doc.build(self.root, self.cfg, 'pricing-card', report)
+        self.assertIn('fix the critical items first.', self._readme())
+
+    def test_majors_block_release(self):
+        report = self._report([{'severity': 'major', 'area': 'perf', 'file': 'x', 'issue': 'i', 'fix': 'f'}] * 2)
+        component_doc.build(self.root, self.cfg, 'pricing-card', report)
+        self.assertIn('fix the 2 major item(s) before release.', self._readme())
+
+    def test_clean_report_has_nothing_open(self):
+        report = self._report([])
+        component_doc.build(self.root, self.cfg, 'pricing-card', report)
+        self.assertIn('nothing open from the last review.', self._readme())
+
+    def test_latest_report_found_in_component_date_folder(self):
+        self._report([])
+        found = component_doc.latest_report(self.root, self.cfg)
+        self.assertEqual(found.name, 'report.json')
+        self.assertEqual(found.parent.name, 'pricing-card-2026-12-01')
+
+    def test_relative_report_path_is_accepted(self):
+        path = self._report([{'severity': 'critical', 'area': 'a11y', 'file': 'x', 'title': 'Missing alt'}])
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            rel = os.path.relpath(path, self.root)
+            component_doc.build(Path('.'), self.cfg, 'pricing-card', rel)
+        finally:
+            os.chdir(cwd)
+        self.assertIn('fix the critical items first', self._readme())
+
+    def test_unknown_component_fails_with_message(self):
+        with self.assertRaises(SystemExit):
+            component_doc.build(self.root, self.cfg, 'nope')
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.shots = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_first_capture_becomes_baseline(self):
+        (self.shots / 'current-390.png').write_bytes(b'AAAA')
+        res = regression.compare(self.shots, 0.1)
+        self.assertEqual(res['current-390.png']['result'], 'baseline created')
+        self.assertTrue((self.shots / 'baseline-390.png').exists())
+
+    def test_identical_bytes_are_same_without_pillow(self):
+        (self.shots / 'baseline-390.png').write_bytes(b'AAAA')
+        (self.shots / 'current-390.png').write_bytes(b'AAAA')
+        if HAVE_PIL:
+            self.skipTest('byte fallback only runs without Pillow')
+        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'same')
+
+    @unittest.skipUnless(HAVE_PIL, 'needs Pillow')
+    def test_pixel_diff_flags_a_real_change(self):
+        from PIL import Image, ImageDraw
+        base = Image.new('RGB', (400, 300), (255, 255, 255))
+        ImageDraw.Draw(base).rectangle((20, 20, 200, 120), fill=(0, 0, 255))
+        base.save(self.shots / 'baseline-390.png')
+        changed = base.copy()
+        ImageDraw.Draw(changed).rectangle((220, 150, 380, 280), fill=(255, 0, 0))
+        changed.save(self.shots / 'current-390.png')
+        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'changed')
+
+    @unittest.skipUnless(HAVE_PIL, 'needs Pillow')
+    def test_pixel_diff_ignores_identical_images(self):
+        from PIL import Image
+        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.shots / 'baseline-390.png')
+        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.shots / 'current-390.png')
+        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'same')
+
+
+class InstallerTests(unittest.TestCase):
+    def _install(self, target, *flags):
+        return subprocess.run(['bash', str(REPO / 'install.sh'), str(target), *flags],
+                              capture_output=True, text=True, cwd=REPO)
+
+    def test_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            out = self._install(root, '--dry-run')
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn('Nothing was written', out.stdout)
+            self.assertFalse((root / '.claude').exists())
+
+    def test_install_detects_theme_and_keeps_existing_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            out = self._install(root)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            cfg = json.loads((root / '.claude' / 'frontend.config.json').read_text())
+            self.assertEqual(cfg['theme']['path'], 'web/themes/custom/acme')
+            self.assertTrue((root / '.claude' / 'skills' / 'frontend' / 'SKILL.md').exists())
+            self.assertTrue(os.access(root / '.claude' / 'hooks' / 'guard_paths.py', os.X_OK))
+
+            (root / '.claude' / 'frontend.config.json').write_text('{"mine": true}')
+            again = self._install(root)
+            self.assertIn('kept', again.stdout)
+            self.assertIn('"mine"', (root / '.claude' / 'frontend.config.json').read_text())
+
+    def test_no_theme_warns_in_install_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_no_theme_project(root)
+            out = self._install(root)
+            self.assertIn('no custom theme was found', out.stdout)
+
+    def test_unknown_option_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._install(tmp, '--nonsense')
+            self.assertEqual(out.returncode, 2)
+
+
+class EndToEndTests(unittest.TestCase):
+    """Install, record a component, capture, regress, document: the whole flow in one temp project."""
+
+    def test_full_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = make_theme_project(root)
+            install = subprocess.run(['bash', str(REPO / 'install.sh'), str(root)], capture_output=True, text=True)
+            self.assertEqual(install.returncode, 0, install.stderr)
+            env = {**os.environ, 'CLAUDE_PROJECT_DIR': str(root)}
+            script = root / '.claude' / 'skills' / 'frontend' / 'scripts'
+
+            def run(*args):
+                return subprocess.run([sys.executable, str(script / args[0]), *args[1:]],
+                                      capture_output=True, text=True, env=env, cwd=root)
+
+            up = run('component_registry.py', 'upsert', 'PricingCard', '--figma-url',
+                     'https://www.figma.com/design/KEY/x?node-id=1-2', '--variants', 'default',
+                     '--status', 'built', '--note', 'first build')
+            self.assertEqual(up.returncode, 0, up.stderr)
+            look = run('component_registry.py', 'lookup', 'pricing_card')
+            self.assertIn('node 1:2', look.stdout)
+
+            shots = theme / 'docs' / 'components' / 'pricing-card' / 'screenshots'
+            shots.mkdir(parents=True)
+            (shots / 'current-390.png').write_bytes(b'AAAA')
+            first = run('regression.py', 'pricing-card')
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+
+            report_dir = theme / 'docs' / 'frontend-reviews' / 'pricing-card-2026-12-01'
+            report_dir.mkdir(parents=True)
+            (report_dir / 'report.json').write_text(json.dumps({
+                'title': 'pricing-card', 'date': '2026-12-01', 'mode': 'component',
+                'findings': [{'severity': 'minor', 'area': 'standards', 'file': 'x', 'issue': 'i', 'fix': 'f'}]}))
+            doc = run('component_doc.py', 'PricingCard')
+            self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+            readme = (theme / 'docs' / 'components' / 'pricing-card' / 'README.md').read_text()
+            self.assertIn('## Summary for stakeholders', readme)
+            self.assertIn('m1', readme)
+            self.assertIn('nothing blocking', readme)
+
+
+if __name__ == '__main__':
+    unittest.main()

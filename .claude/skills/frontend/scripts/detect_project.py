@@ -47,8 +47,9 @@ def find_docroot(root):
     for d in ('web', 'docroot', 'html', 'public', '.'):
         if (root / d / 'core' / 'lib' / 'Drupal.php').exists():
             return d
-    for d in ('web', 'docroot', 'html', '.'):  # core not installed yet: look for custom themes/modules
-        if (root / d / 'themes' / 'custom').is_dir() or (root / d / 'modules' / 'custom').is_dir():
+    for d in ('web', 'docroot', 'html', '.'):  # core not installed yet: look for core/, custom themes or modules
+        if ((root / d / 'core' / 'core.services.yml').exists() or (root / d / 'themes' / 'custom').is_dir()
+                or (root / d / 'modules' / 'custom').is_dir()):
             return d
     return None
 
@@ -191,10 +192,12 @@ def detect(root):
         if profile.exists():
             cfg['theme']['profile'] = rel(profile, root)
     else:
+        # No custom theme found: don't guess a folder. Leave the theme and report folder empty
+        # and flag the config, so the installer and the skill ask the developer instead.
         cfg.update({'stack': 'drupal-sdc',
-                    'newComponents': 'sdc', 'theme': {'name': None, 'path': f'{pre}themes/custom'},
+                    'newComponents': 'sdc', 'theme': {'name': None, 'path': None},
                     'build': {'command': None, 'cwd': '.'}, 'compiled': [],
-                    'reportsDir': 'docs/frontend-reviews'})
+                    'reportsDir': None, 'needsTheme': True})
 
     cfg.update({
         'docroot': doc,

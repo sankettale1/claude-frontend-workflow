@@ -54,6 +54,7 @@ Hooks, always on:  SessionStart (project rules) · PreToolUse (guards) · PostTo
 11. [Troubleshooting](#11-troubleshooting)
 12. [Uninstall](#12-uninstall)
 13. [File reference](#13-file-reference)
+14. [Tests, licence and contributing](#14-tests-licence-and-contributing)
 
 ---
 
@@ -107,6 +108,7 @@ This copies the files into `your-project/.claude/`:
                    build: npm run build (in docroot/themes/custom/mytheme)   compiled pairs: 2   url: https://myproject.ddev.site
   ```
 - Existing files are **never overwritten**. Use `./install.sh /path --force` to update to a newer version (your `frontend.config.json` is still kept).
+- To see what would happen without writing anything, run `./install.sh /path --dry-run`. It prints the detected stack, theme and build settings, and warns if no custom theme was found (it then asks you to name the theme folder instead of guessing).
 - If `.claude/settings.json` already exists, the hooks are **merged** into it, and a backup is saved as `settings.json.bak`.
 
 **Manual install (instead of the script):** copy the `.claude/` folder of this repo into your project, then run `python3 .claude/skills/frontend/scripts/detect_project.py --write` from the project root (or copy `frontend.config.example.json` to `frontend.config.json` and edit it). If you already have a `.claude/settings.json`, copy the `"hooks"` block into it by hand.
@@ -418,7 +420,23 @@ Then remove the hook entries from `.claude/settings.json`, or restore `.claude/s
     ├── session_start.py · guard_paths.py · guard_bash.py
     ├── post_edit_scan.py · stop_gate.py · notify.py
 install.sh                                installer (auto-detects config; never overwrites; merges settings.json)
+tests/test_workflow.py                    unit and end-to-end tests (standard library)
+LICENSE · CONTRIBUTING.md                 MIT licence and contribution guide
 ```
+
+---
+
+## 14. Tests, licence and contributing
+
+Run the test suite from the repository root. It needs only Python 3:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The suite covers the registry, project detection, the installer (dry run, theme detection, config kept on re-install), the component docs, the screenshot regression check and a full run in a temporary project. The Pillow image-diff test is skipped when Pillow is not installed.
+
+The workflow is released under the MIT licence (see `LICENSE`). Read `CONTRIBUTING.md` before opening a pull request.
 
 ---
 

@@ -98,12 +98,20 @@ def build(root, cfg, name, report_path=None):
     if reg_file.exists():
         regression = json.loads(reg_file.read_text())
 
-    report_path = report_path or latest_report(root, cfg)
+    # Resolve both paths so a relative --report (or a relative root) still works.
+    report_path = Path(report_path).resolve() if report_path else latest_report(root, cfg)
+    if report_path:
+        report_path = Path(report_path).resolve()
     report, mine = findings_for(report_path, entry.get('files', []))
     crit = [f for f in mine if f.get('severity') == 'critical']
     regressed = [k for k, v in (regression or {}).items() if v.get('result') == 'changed']
     figma = entry.get('figma') or {}
-    report_rel = str(Path(report_path).relative_to(root)) if report_path else ''
+    report_rel = ''
+    if report_path:
+        try:
+            report_rel = str(report_path.relative_to(Path(root).resolve()))
+        except ValueError:
+            report_rel = str(report_path)
     if regressed:
         regression_line = f"{len(regressed)} screenshot(s) changed since baseline: {', '.join(regressed)}"
     else:
