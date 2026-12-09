@@ -66,6 +66,16 @@ class RegistryTests(unittest.TestCase):
     def test_no_url_gives_none(self):
         self.assertIsNone(component_registry.parse_figma(None))
 
+    def test_remove_needs_confirmation_then_deletes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            component_registry.save(root, {'components': {'old-card': {'name': 'old-card'}}, 'updated': 'x'})
+            self.assertEqual(component_registry.cmd_remove(root, 'OldCard', False), 2)
+            self.assertIn('old-card', component_registry.load(root)['components'])
+            self.assertEqual(component_registry.cmd_remove(root, 'OldCard', True), 0)
+            self.assertNotIn('old-card', component_registry.load(root)['components'])
+            self.assertEqual(component_registry.cmd_remove(root, 'OldCard', True), 1)
+
 
 class DetectTests(unittest.TestCase):
     def test_theme_project_is_detected(self):
@@ -244,6 +254,31 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._install(tmp, '--nonsense')
             self.assertEqual(out.returncode, 2)
+
+
+class ComponentFilesTests(unittest.TestCase):
+    def test_preprocess_feeding_a_template_variable_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = make_theme_project(root)
+            (theme / 'templates' / 'pages').mkdir(parents=True)
+            (theme / 'templates' / 'pages' / 'acme-listing.html.twig').write_text(
+                '{% for f in acme_filters %}{{ f.label }}{% endfor %}\n')
+            (theme / 'acme.theme').write_text(
+                '<?php\n\nfunction acme_preprocess_page(&$variables) {\n'
+                "  $variables['acme_filters'] = [];\n}\n\n"
+                "function acme_unrelated(&$variables) {\n  $variables['other'] = [];\n}\n")
+            install = subprocess.run(['bash', str(REPO / 'install.sh'), str(root)], capture_output=True, text=True)
+            self.assertEqual(install.returncode, 0, install.stderr)
+            script = root / '.claude' / 'skills' / 'frontend' / 'scripts' / 'component_files.py'
+            result = subprocess.run([sys.executable, str(script), 'acme listing', '--json'],
+                                    capture_output=True, text=True, cwd=root,
+                                    env={**os.environ, 'CLAUDE_PROJECT_DIR': str(root)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            found = json.loads(result.stdout)['preprocess']
+            variables = [p.get('variable') for p in found]
+            self.assertIn('acme_filters', variables)
+            self.assertNotIn('other', variables)
 
 
 class EndToEndTests(unittest.TestCase):

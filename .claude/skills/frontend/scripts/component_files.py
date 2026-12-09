@@ -22,6 +22,17 @@ from fe_common import (SDC_REF, extensions, is_generated, load_config, project_r
 SRC_EXT = ('.twig', '.scss', '.sass', '.pcss', '.css', '.less', '.js', '.ts', '.jsx', '.tsx', '.vue', '.yml', '.json', '.md')
 
 
+TWIG_BLOCK = re.compile(r'\{[{%](.*?)[}%]\}', re.S)
+TWIG_SET = re.compile(r'\{%-?\s*set\s+(\w+)')
+TWIG_NAME = re.compile(r'(?<![\w.|])([a-z_]\w*)(?!\s*\()')
+VAR_ASSIGN = re.compile(r"\$variables\[\s*['\"](\w+)['\"]\s*\]\s*=")
+FUNC_DEF = re.compile(r'^function\s+(\w+)\s*\(')
+TWIG_WORDS = {'if', 'elseif', 'else', 'endif', 'for', 'endfor', 'in', 'and', 'or', 'not', 'is',
+              'set', 'as', 'true', 'false', 'null', 'none', 'block', 'endblock', 'include',
+              'embed', 'extends', 'with', 'only', 'trans', 'endtrans', 'filter', 'endfilter',
+              'spaceless', 'verbatim', 'macro', 'import', 'from', 'do', 'apply', 'endapply'}
+
+
 def norm(s):
     return re.sub(r'[^a-z0-9]', '', s.lower())
 
@@ -129,6 +140,37 @@ def main():
                     if m and key in norm(m.group(1)):
                         preprocess.append({'function': m.group(1), 'file': relp(php), 'line': i})
 
+    # 7. Preprocess that feeds a variable the templates read, e.g. $variables['x'] in hook_preprocess_page.
+    # Only variables sharing a word (4+ letters) with the query are kept, so unrelated theme-wide data is ignored.
+    query_words = {w for w in re.split(r'[\s_-]+', query.lower()) if len(w) >= 4}
+    twig_vars = set()
+    for f in files | used_by:
+        if not f.name.endswith('.twig'):
+            continue
+        text = f.read_text(errors='ignore')
+        local = set(TWIG_SET.findall(text))
+        for block in TWIG_BLOCK.findall(text):
+            expr = re.sub(r'"[^"]*"|\'[^\']*\'', '', block)
+            twig_vars.update(TWIG_NAME.findall(expr))
+        twig_vars -= local
+    twig_vars -= TWIG_WORDS
+    seen = {(p['file'], p['line']) for p in preprocess}
+    for ext, ext_dir in exts.items():
+        for php in (ext_dir / f'{ext}.theme', ext_dir / f'{ext}.module'):
+            if not php.exists():
+                continue
+            func = None
+            for i, line in enumerate(php.read_text(errors='ignore').splitlines(), 1):
+                m = FUNC_DEF.match(line)
+                if m:
+                    func = m.group(1)
+                a = VAR_ASSIGN.search(line)
+                if a and a.group(1) in twig_vars and any(w in a.group(1) for w in query_words):
+                    if (relp(php), i) not in seen:
+                        preprocess.append({'function': func, 'file': relp(php), 'line': i,
+                                           'variable': a.group(1)})
+                        seen.add((relp(php), i))
+
     src = sorted({relp(f) for f in files | used_by if f.is_file()} - {None})
     reports = (cfg.get('reportsDir') or '\0').rstrip('/') + '/'
     src = [f for f in src if not is_generated(f, cfg, root) and not f.startswith(reports)
@@ -161,7 +203,8 @@ def main():
     for l in libraries:
         print(f"  library   {l['file']}:{l['line']}  {l['name']}")
     for p in preprocess:
-        print(f"  preproc   {p['file']}:{p['line']}  {p['function']}()")
+        via = f"  sets $variables['{p['variable']}']" if p.get('variable') else ''
+        print(f"  preproc   {p['file']}:{p['line']}  {p['function']}(){via}")
     if uses:
         print(f"  uses      {', '.join(sorted(uses))}")
     if result['tooBroad']:

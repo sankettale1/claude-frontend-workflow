@@ -10,6 +10,7 @@ Usage:
   component_registry.py upsert <name> [--figma-url URL] [--files a,b] [--variants x,y]
                                       [--status built|updated|reviewed] [--note "..."]
   component_registry.py list [--json]
+  component_registry.py remove <name> --yes    (deletes the entry and its notes)
 
 <name> is normalised the same way as component_files.py (PricingCard = pricing-card).
 """
@@ -100,6 +101,22 @@ def cmd_upsert(root, name, args):
     return 0
 
 
+def cmd_remove(root, name, confirmed):
+    data = load(root)
+    key = slug(name)
+    if key not in data['components']:
+        print(f'{key}: not in the registry', file=sys.stderr)
+        return 1
+    if not confirmed:
+        print(f'{key}: not removed. Pass --yes to delete the entry and its notes.', file=sys.stderr)
+        return 2
+    del data['components'][key]
+    data['updated'] = str(date.today())
+    save(root, data)
+    print(f'registry: removed {key}')
+    return 0
+
+
 def cmd_list(root, as_json):
     comps = load(root)['components']
     if as_json:
@@ -126,6 +143,9 @@ def main():
     p.add_argument('--note')
     p = sub.add_parser('list')
     p.add_argument('--json', action='store_true')
+    p = sub.add_parser('remove')
+    p.add_argument('name')
+    p.add_argument('--yes', action='store_true')
     args = ap.parse_args()
 
     root = project_root()
@@ -133,6 +153,8 @@ def main():
         return cmd_lookup(root, args.name, args.json)
     if args.cmd == 'upsert':
         return cmd_upsert(root, args.name, args)
+    if args.cmd == 'remove':
+        return cmd_remove(root, args.name, args.yes)
     return cmd_list(root, args.json)
 
 

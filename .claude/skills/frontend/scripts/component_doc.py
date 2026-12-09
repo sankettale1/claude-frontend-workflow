@@ -46,8 +46,6 @@ def findings_for(report_path, files):
     if not report_path:
         return None, []
     data = json.loads(Path(report_path).read_text())
-    # A component-mode report is already scoped to one component, so keep all its findings
-    # (some, like a preprocess in hq.theme, live outside the component's own file list).
     scoped = data.get('mode') == 'component'
     mine = [f for f in data.get('findings', []) if scoped or f.get('file') in files or not files]
     return data, mine
@@ -98,7 +96,6 @@ def build(root, cfg, name, report_path=None):
     if reg_file.exists():
         regression = json.loads(reg_file.read_text())
 
-    # Resolve both paths so a relative --report (or a relative root) still works.
     report_path = Path(report_path).resolve() if report_path else latest_report(root, cfg)
     if report_path:
         report_path = Path(report_path).resolve()

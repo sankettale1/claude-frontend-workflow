@@ -249,7 +249,7 @@ Every run also keeps the project's records up to date:
 4. **Component doc**: one folder per component, `<componentDocs>/<component>/README.md` (default `<theme>/docs/components`, set `componentDocs` in the config to change it). It holds the stakeholder summary, the Figma node, files, usage, screenshots with regression status, review results and change history. It is regenerated, never edited by hand.
 5. **Handoff**: the last message is a short block you can paste to a manager or client.
 
-Scripts you can run yourself: `component_registry.py lookup|upsert|list`, `regression.py <component> [--accept]`, `component_doc.py <component>`.
+Scripts you can run yourself: `component_registry.py lookup|upsert|list|remove`, `regression.py <component> [--accept]`, `component_doc.py <component>`.
 
 ### Other modes
 

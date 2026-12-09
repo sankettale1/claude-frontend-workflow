@@ -21,6 +21,15 @@ const opt = (name, dflt) => { const i = rest.indexOf(name); return i >= 0 ? rest
 const dpr = Number(opt('--dpr', 2));
 const chrome = opt('--chrome', '/usr/bin/google-chrome');
 const widths = widthsArg.split(',').map(Number);
+const SCROLL_PASS = `(async () => {
+  for (let y = 0; y < document.documentElement.scrollHeight; y += 300) {
+    window.scrollTo(0, y);
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  window.scrollTo(0, 0);
+  await new Promise((r) => setTimeout(r, 700));
+  return true;
+})()`;
 const port = 9300 + Math.floor(Math.random() * 500);
 const profile = mkdtempSync(join(tmpdir(), 'capture-'));
 
@@ -77,6 +86,7 @@ try {
     await send(ws, 'Page.navigate', { url });
     await loaded;
     await send(ws, 'Runtime.evaluate', { expression: 'document.fonts.ready.then(() => true)', awaitPromise: true });
+    await send(ws, 'Runtime.evaluate', { expression: SCROLL_PASS, awaitPromise: true });
     await sleep(300);
     const { cssContentSize } = await send(ws, 'Page.getLayoutMetrics');
     const height = Math.ceil(cssContentSize.height);
