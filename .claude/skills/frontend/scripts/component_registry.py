@@ -11,11 +11,14 @@ Usage:
                                       [--status built|updated|reviewed] [--note "..."]
   component_registry.py list [--json]
   component_registry.py remove <name> --yes    (deletes the entry and its notes)
+  component_registry.py test-url <name>                 (print the registered test URL)
+  component_registry.py test-url <name> --set <url> [--nid N]   (register or change it)
 
 <name> is normalised the same way as component_files.py (PricingCard = pricing-card).
 """
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import date
@@ -53,18 +56,30 @@ def registry_path(root):
     return Path(root) / '.claude' / 'frontend-registry.json'
 
 
+class RegistryError(Exception):
+    pass
+
+
 def load(root):
     p = registry_path(root)
-    try:
-        return json.loads(p.read_text())
-    except (OSError, ValueError):
+    if not p.exists():
         return {'components': {}}
+    try:
+        data = json.loads(p.read_text())
+    except (OSError, ValueError) as err:
+        # Refuse rather than overwrite a registry that could not be read.
+        raise RegistryError(f'{p} is not valid JSON ({err}); fix or move it before running the registry') from err
+    data.setdefault('components', {})
+    return data
 
 
 def save(root, data):
+    """Write through a temporary file, then rename, so an interrupted write cannot leave half a file."""
     p = registry_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2) + '\n')
+    tmp = p.with_name(p.name + '.tmp')
+    tmp.write_text(json.dumps(data, indent=2) + '\n')
+    os.replace(tmp, p)
 
 
 def cmd_lookup(root, name, as_json):
@@ -73,7 +88,8 @@ def cmd_lookup(root, name, as_json):
         print(json.dumps({'name': slug(name), 'entry': entry}, indent=2))
     elif entry:
         print(f"{slug(name)}: figma node {entry.get('figma', {}).get('nodeId')} · "
-              f"{len(entry.get('files', []))} file(s) · last {entry.get('lastStatus')} {entry.get('lastDate')}")
+              f"{len(entry.get('files', []))} file(s) · last {entry.get('lastStatus')} {entry.get('lastDate')}"
+              + (f" · test {entry['testUrl']}" if entry.get('testUrl') else ''))
     else:
         print(f'{slug(name)}: not in the registry (new component, or not yet recorded)')
     return 0
@@ -117,6 +133,42 @@ def cmd_remove(root, name, confirmed):
     return 0
 
 
+def set_test_url(root, name, url, nid=None):
+    """Store the test URL of a component (other fields are kept). Used by test_node.py too."""
+    data = load(root)
+    key = slug(name)
+    entry = data['components'].get(key, {'name': key, 'created': str(date.today()), 'notes': []})
+    entry['testUrl'] = url
+    if nid is not None:
+        entry['testNid'] = int(nid)
+    entry['testUpdated'] = str(date.today())
+    data['components'][key] = entry
+    data['updated'] = str(date.today())
+    save(root, data)
+    return key
+
+
+def cmd_test_url(root, name, url, nid, as_json):
+    key = slug(name)
+    if url:
+        set_test_url(root, name, url, nid)
+        print(f'registry: {key} test URL set to {url}')
+        return 0
+    entry = load(root)['components'].get(key) or {}
+    found = entry.get('testUrl')
+    if as_json:
+        print(json.dumps({'name': key, 'testUrl': found, 'testNid': entry.get('testNid')}, indent=2))
+    elif found:
+        print(found)
+    else:
+        print(f'{key}: no test URL registered. Create a test node first:\n'
+              f'  python3 .claude/skills/frontend/scripts/test_node.py {key.replace("-", "_")}\n'
+              f'  (it registers the URL automatically), or pass --url <page> to /frontend.',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_list(root, as_json):
     comps = load(root)['components']
     if as_json:
@@ -124,7 +176,8 @@ def cmd_list(root, as_json):
         return 0
     for key, e in sorted(comps.items()):
         node = (e.get('figma') or {}).get('nodeId') or '-'
-        print(f"{key:30} node {node:12} {e.get('lastStatus', '-'):9} {e.get('lastDate', '')}")
+        test = e.get('testUrl') or '-'
+        print(f"{key:30} node {node:12} {e.get('lastStatus', '-'):9} {e.get('lastDate', ''):10} test {test}")
     return 0 if comps else 1
 
 
@@ -146,9 +199,24 @@ def main():
     p = sub.add_parser('remove')
     p.add_argument('name')
     p.add_argument('--yes', action='store_true')
+    p = sub.add_parser('test-url')
+    p.add_argument('name')
+    p.add_argument('--set', dest='url')
+    p.add_argument('--nid', type=int)
+    p.add_argument('--json', action='store_true')
     args = ap.parse_args()
 
     root = project_root()
+    try:
+        return dispatch(args, root)
+    except RegistryError as err:
+        print(f'registry: {err}', file=sys.stderr)
+        return 1
+
+
+def dispatch(args, root):
+    if args.cmd == 'test-url':
+        return cmd_test_url(root, args.name, args.url, args.nid, args.json)
     if args.cmd == 'lookup':
         return cmd_lookup(root, args.name, args.json)
     if args.cmd == 'upsert':

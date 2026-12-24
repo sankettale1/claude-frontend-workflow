@@ -1,0 +1,10 @@
+{
+  "accessibility": [
+    {
+      "rule": "color-contrast",
+      "note": "Example: site-wide text contrast below 4.5:1 from the theme palette. Replace with the real finding and a ticket reference.",
+      "maxNodes": 9,
+      "recorded": "2026-01-01"
+    }
+  ]
+}

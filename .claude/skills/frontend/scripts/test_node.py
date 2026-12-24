@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Create or reconcile test nodes that render paragraph types, through DDEV drush.
+"""Create or reuse test nodes that render paragraph types, through DDEV drush.
 
-  test_node.py <type> [<type> ...] [--set field=value ...] [--languages ar] [--json]
-  test_node.py --list                  paragraph types the host node accepts (changes nothing)
-  test_node.py --all [--languages ar]  one test node per accepted paragraph type
+  test_node.py <type> [<type> ...]           paragraph type(s), e.g. stats_highlight
+  test_node.py --component timeline-component  same, with a component name (dashes ok)
+  test_node.py <type> --set paragraph_view_mode=statement   a variant of the type
+  test_node.py <type> --languages ar          also create translations
+  test_node.py <type> --dry-run               show what would happen; change nothing
+  test_node.py --list                         paragraph types the host node accepts
+  test_node.py --all [--languages ar]         one test node per accepted type
 
-A test node is a node whose title starts with the prefix (default "[FE workflow test] ")
-and holds one paragraph of the type. Running it again reuses the node, so nothing is
-duplicated. Reconciled on every run: published, domain access copied from the reference
-node, and the requested translations.
+A test node is a published node (title "[FE workflow test] <type> [<variant>]") that
+holds one paragraph of the type. Running it again reuses the node, so nothing is
+duplicated. Each run also republishes the node, fixes its domain access and creates
+the requested translations. The English URL is registered as the component's test URL
+in .claude/frontend-registry.json (use --no-register to skip).
 
 Settings come from the optional "testNodes" block in .claude/frontend.config.json:
   "testNodes": {
@@ -28,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from component_registry import RegistryError, set_test_url, slug
 from fe_common import load_config, project_root
 
 HERE = Path(__file__).resolve().parent
@@ -35,12 +41,16 @@ DEFAULT_PREFIX = '[FE workflow test] '
 TYPE_RE = re.compile(r'^[a-z0-9_]+$')
 
 
+def fail(message):
+    sys.exit('test_node: ' + message)
+
+
 def drush_command(root):
     if (root / '.ddev').is_dir() and shutil.which('ddev'):
         return ['ddev', 'drush']
     if shutil.which('drush'):
         return ['drush']
-    sys.exit('test_node: DDEV (or drush) was not found. Start the site with `ddev start` first.')
+    fail('DDEV (or drush) was not found. Install DDEV and run `ddev start` in the project.')
 
 
 def php_body(path):
@@ -55,7 +65,10 @@ def run_php(root, code):
     result = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
     if result.returncode != 0:
         tail = (result.stderr or result.stdout).strip().splitlines()[-6:]
-        sys.exit('test_node: drush failed:\n  ' + '\n  '.join(tail))
+        hint = ''
+        if cmd[0] == 'ddev' and any('not running' in line.lower() or 'project is not' in line.lower() for line in tail):
+            hint = '\n  Start the site first: ddev start'
+        fail('drush failed:\n  ' + '\n  '.join(tail) + hint)
     return result.stdout
 
 
@@ -69,7 +82,7 @@ def last_json(output):
         line = line.strip()
         if line.startswith('{'):
             return json.loads(line)
-    sys.exit('test_node: no JSON in drush output:\n' + output[-800:])
+    fail('no JSON in drush output:\n' + output[-800:])
 
 
 def settings(root):
@@ -83,51 +96,85 @@ def settings(root):
         'referenceNode': tn.get('referenceNode'),
         'titlePrefix': tn.get('titlePrefix', DEFAULT_PREFIX),
         'defaultLanguages': tn.get('languages', []),
-        'localUrl': cfg.get('localUrl', ''),
+        'localUrl': (cfg.get('localUrl') or '').strip(),
     }
 
 
+def php_run(root, data):
+    return last_json(run_php(root, payload(data) + '\n' + php_body(HERE / 'test_node.php')))
+
+
 def list_types(root, conf):
-    data = {'list': True, 'host': conf['host'], 'titlePrefix': conf['titlePrefix'],
-            'referenceNode': None, 'set': {}, 'languages': [], 'type': ''}
-    out = run_php(root, payload(data) + '\n' + php_body(HERE / 'test_node.php'))
-    return last_json(out)
+    return php_run(root, {'list': True, 'host': conf['host'], 'titlePrefix': conf['titlePrefix'],
+                          'referenceNode': None, 'set': {}, 'languages': [], 'type': ''})
 
 
-def ensure_node(root, conf, ptype, sets, languages):
-    data = {'list': False, 'type': ptype, 'set': sets, 'host': conf['host'],
+def ensure_node(root, conf, ptype, sets, languages, dry_run):
+    if not conf['localUrl']:
+        fail('localUrl is not set in .claude/frontend.config.json. Set it to the site URL (for DDEV, see `ddev describe`).')
+    data = {'list': False, 'dryRun': dry_run, 'type': ptype, 'set': sets, 'host': conf['host'],
             'titlePrefix': conf['titlePrefix'], 'referenceNode': conf['referenceNode'],
             'languages': languages}
-    result = last_json(run_php(root, payload(data) + '\n' + php_body(HERE / 'test_node.php')))
-    if result.get('source') == 'empty':
-        fill_types = "$types = ['%s'];" % ptype
-        run_php(root, fill_types + '\n' + php_body(HERE / 'paragraph_fill.php'))
-        result['filled'] = True
+    result = php_run(root, data)
+    base = conf['localUrl'].rstrip('/')
+    if result.get('nid') is not None:
+        result['url'] = '%s/en/node/%d' % (base, result['nid'])
+        result['arUrl'] = ('%s/ar/node/%d' % (base, result['nid']) if 'ar' in languages else '')
+    else:
+        result['url'] = result['arUrl'] = ''
     if not result.get('domainFrom'):
-        result['warning'] = ('no published node of this type has domain access; the page will be 403 '
-                             'for anonymous users. Set testNodes.referenceNode in frontend.config.json.')
-    result['url'] = '%s/%s/node/%d' % (conf['localUrl'].rstrip('/'), 'en', result['nid'])
-    result['arUrl'] = ('%s/ar/node/%d' % (conf['localUrl'].rstrip('/'), result['nid'])
-                       if 'ar' in result.get('languages', []) else '')
+        result['warning'] = ('no published node of this type has domain access, so anonymous visitors '
+                             'get 403. Set testNodes.referenceNode in .claude/frontend.config.json.')
+    if dry_run:
+        return result
+    if result.get('source') == 'empty':
+        run_php(root, "$types = ['%s'];" % ptype + '\n' + php_body(HERE / 'paragraph_fill.php'))
+        result['filled'] = True
     return result
+
+
+def label_for(ptype, sets):
+    return ' '.join([ptype] + list(sets.values()))
+
+
+def register(root, ptype, sets, result):
+    name = slug(label_for(ptype, sets))
+    set_test_url(root, name, result['url'], result['nid'])
+    return name
 
 
 def parse_sets(items):
     sets = {}
     for item in items:
         if '=' not in item:
-            sys.exit('test_node: --set expects field=value, got: ' + item)
+            fail('--set expects field=value, got: ' + item)
         field, value = item.split('=', 1)
         sets[field.strip()] = value.strip()
     return sets
 
 
+def normalise_component(name):
+    return name.strip().lower().replace('-', '_')
+
+
+def describe(result):
+    if result.get('dryRun'):
+        return '%-40s %s (nid %s)' % (result['type'], result['action'], result.get('nid') or '-')
+    extra = ' (filled empty fields)' if result.get('filled') else ''
+    ar = '  ar: ' + result['arUrl'] if result.get('arUrl') else ''
+    return '%-40s nid %-8d %-8s %s%s%s' % (result['type'], result['nid'], result['source'], result['url'], ar, extra)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('types', nargs='*', help='paragraph type(s), e.g. stats_highlight')
+    parser.add_argument('--component', action='append', default=[], metavar='NAME',
+                        help='component name, e.g. timeline-component (same as a paragraph type)')
     parser.add_argument('--set', action='append', default=[], metavar='FIELD=VALUE',
                         help='set a top-level paragraph field, e.g. paragraph_view_mode=statement')
     parser.add_argument('--languages', default=None, help='comma-separated translations, e.g. ar')
+    parser.add_argument('--dry-run', action='store_true', help='show what would happen; write nothing')
+    parser.add_argument('--no-register', action='store_true', help='do not record the URL in the registry')
     parser.add_argument('--list', action='store_true', help='list paragraph types the host accepts')
     parser.add_argument('--all', action='store_true', help='one test node per accepted type')
     parser.add_argument('--json', action='store_true', help='print JSON instead of a table')
@@ -142,38 +189,46 @@ def main(argv=None):
         listing = list_types(root, conf)
         conf['host'] = listing['host']
         if args.list:
-            print(json.dumps(listing, indent=2) if args.json else
-                  'host: %(bundle)s.%(field)s\n%(types)s' % {
-                      'bundle': listing['host']['bundle'], 'field': listing['host']['field'],
-                      'types': '\n'.join('  ' + t for t in listing['types'])})
+            if args.json:
+                print(json.dumps(listing, indent=2))
+            else:
+                print('host: %s.%s' % (listing['host']['bundle'], listing['host']['field']))
+                print('\n'.join('  ' + t for t in listing['types']))
             return 0
-        types = listing['types']
-        sets = {}
+        types, sets = listing['types'], {}
     else:
-        if not args.types:
-            parser.error('give one or more paragraph types, or --list / --all')
-        types = args.types
-        sets = parse_sets(args.set)
+        names = list(args.types) + [normalise_component(c) for c in args.component]
+        if not names:
+            parser.error('give a paragraph type or --component NAME, or use --list / --all')
+        types, sets = names, parse_sets(args.set)
         if not conf['host']:
             conf['host'] = list_types(root, conf)['host']
 
     for ptype in types:
         if not TYPE_RE.match(ptype):
-            sys.exit('test_node: invalid paragraph type name: ' + ptype)
+            fail('invalid paragraph type name: ' + ptype)
 
     results = []
     for ptype in types:
-        results.append(ensure_node(root, conf, ptype, sets, languages))
+        result = ensure_node(root, conf, ptype, sets, languages, args.dry_run)
+        if not args.dry_run and not args.no_register and result.get('url'):
+            try:
+                result['registeredAs'] = register(root, ptype, sets, result)
+            except RegistryError as err:
+                fail('node created, but the registry could not be updated: %s' % err)
+        results.append(result)
 
     if args.json:
         print(json.dumps(results, indent=2))
     else:
         for r in results:
-            extra = ' (filled empty fields)' if r.get('filled') else ''
-            ar = '  ar: ' + r['arUrl'] if r['arUrl'] else ''
-            print('%-40s nid %-8d %-8s %s%s%s' % (r['type'], r['nid'], r['source'], r['url'], ar, extra))
+            print(describe(r))
+            if r.get('registeredAs'):
+                print('  registered as: ' + r['registeredAs'])
             if r.get('warning'):
                 print('  warning: ' + r['warning'])
+        if args.dry_run:
+            print('dry run: nothing was written.')
     return 0
 
 

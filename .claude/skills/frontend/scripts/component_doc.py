@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_common import load_config, project_root  # noqa: E402
 from component_registry import load as load_registry, slug  # noqa: E402
+import known_issues  # noqa: E402
 
 SHOT_ORDER = ['mobile', 'tablet', 'desktop']
 
@@ -82,24 +83,44 @@ def screenshot_section(shots_dir, regression):
     return ['| View | Screenshot | vs baseline |', '|---|---|---|', *rows]
 
 
-def checks_summary(report_path):
+def checks_summary(report_path, component=None, known=None):
     if not report_path:
         return []
-    checks = Path(report_path).parent / 'checks.json'
-    if not checks.exists():
-        return []
-    data = json.loads(checks.read_text())
-    lines = ['', f"**Runtime checks** (Playwright, {data.get('date', '?')}):"]
-    for label, w in data.get('widths', {}).items():
-        axe = w.get('axeViolations', [])
-        serious = [a['id'] for a in axe if a.get('impact') in ('serious', 'critical')]
-        line = f"- {label} ({w.get('width')}px): {len(w.get('consoleErrors', []))} console error(s), {len(axe)} axe violation(s)"
-        if serious:
-            line += f", serious: {', '.join(serious)}"
-        if w.get('lcpMs'):
-            line += f", LCP {w['lcpMs']} ms"
-        lines.append(line)
+    folder = Path(report_path).parent
+    lines = []
+    checks = folder / 'checks.json'
+    if checks.exists():
+        data = json.loads(checks.read_text())
+        summary = known_issues.summarise(data, known or [], component)
+        lines += ['', f"**Runtime checks** (Playwright, {data.get('date', '?')}):"]
+        for label, w in (data.get('widths') or {}).items():
+            s = summary.get(label, {'new': [], 'known': [], 'grew': []})
+            line = f"- {label} ({w.get('width')}px): {len(w.get('consoleErrors', []))} console error(s), " \
+                   f"accessibility: {len(s['new'])} new, {len(s['grew'])} grew, {len(s['known'])} known"
+            samples = w.get('lcpSamples')
+            if w.get('lcpMs'):
+                line += f", LCP {w['lcpMs']} ms" + (f" (average of {', '.join(str(x) for x in samples if x)})" if samples else '')
+            lines.append(line)
+            for item in s['new'] + s['grew']:
+                lines.append(f"  - {'NEW' if item['status'] == 'new' else 'GREW'}: {item['id']} "
+                             f"({item.get('nodes')} element(s)): {item.get('help', '')}")
+            for item in s['known']:
+                lines.append(f"  - known: {item['id']} ({item.get('nodes')} element(s)); {item.get('note', '')}")
+    inter = folder / 'interactions.json'
+    if inter.exists():
+        data = json.loads(inter.read_text())
+        lines += ['', f"**Interaction checks** ({data.get('date', '?')}):"]
+        for r in data.get('results', []):
+            where = f"{r['width']}px " if r.get('width') else ''
+            lines.append(f"- {where}{r['name']}: {r['status']}" + (f" ({r['message']})" if r.get('message') else ''))
     return lines
+
+
+def known_for(root):
+    try:
+        return known_issues.load(root)
+    except known_issues.KnownIssuesError as err:
+        raise SystemExit(f'component_doc: {err}')
 
 
 def build(root, cfg, name, report_path=None):
@@ -181,7 +202,7 @@ def build(root, cfg, name, report_path=None):
         '## Screenshots',
         '',
         *screenshot_section(shots, regression),
-        *checks_summary(report_path),
+        *checks_summary(report_path, key, known_for(root)),
         '',
         '## Review results',
         '',

@@ -81,6 +81,20 @@ if ($domains === NULL) {
 }
 
 $nodes = $etm->getStorage('node')->loadByProperties(['type' => $host_bundle, 'title' => $title]);
+if (!empty($cfg['dryRun'])) {
+  echo json_encode([
+    'type' => $type,
+    'nid' => $nodes ? (int) reset($nodes)->id() : NULL,
+    'title' => $title,
+    'host' => ['bundle' => $host_bundle, 'field' => $host_field],
+    'source' => $nodes ? 'existing' : 'would-create',
+    'action' => $nodes ? 'would reuse and reconcile' : 'would create',
+    'domainFrom' => $domain_from,
+    'languages' => $langs,
+    'dryRun' => TRUE,
+  ]) . PHP_EOL;
+  return;
+}
 if ($nodes) {
   $node = reset($nodes);
   $source = 'existing';

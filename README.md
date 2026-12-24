@@ -226,19 +226,55 @@ python3 .claude/skills/frontend/scripts/changed_files.py                   # fro
 A test node is a published page that renders one paragraph type, so Playwright can screenshot and check a component that is not on any real page yet.
 
 ```bash
-python3 .claude/skills/frontend/scripts/test_node.py --list                       # types the host accepts
-python3 .claude/skills/frontend/scripts/test_node.py stats_highlight              # one node
+python3 .claude/skills/frontend/scripts/test_node.py --list                          # types the host accepts
+python3 .claude/skills/frontend/scripts/test_node.py --component stats-highlight     # one node (dashes are fine)
 python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set paragraph_view_mode=gradient_text_only --languages ar
-python3 .claude/skills/frontend/scripts/test_node.py --all --languages ar         # one per type
+python3 .claude/skills/frontend/scripts/test_node.py stats_highlight --dry-run       # show what would happen, change nothing
+python3 .claude/skills/frontend/scripts/test_node.py --all --languages ar            # one per type
 ```
 
-- Needs DDEV running (`ddev start`). It calls `ddev drush php:eval`.
-- It **reuses** an existing node with the same title (`[FE workflow test] <type> [<variant>]`), so running it again never duplicates. It republishes the node and fixes its domain access and translations.
-- An empty paragraph type is filled with sample text, links, and first list values (`paragraph_fill.php`).
-- Domain access is copied from `testNodes.referenceNode` if set; otherwise from the published test node that has the most domains. Without public domain access the page returns 403 for anonymous visitors, and the script prints a warning.
-- Output: one line per node with its English and Arabic URLs. Use the English URL as `--url` for `/frontend`.
+- **Needs DDEV running** (`ddev start`). The script calls `ddev drush php:eval`; if the site is down it says so.
+- **Idempotent.** A node is found by its title (`[FE workflow test] <type> [<variant>]`). An existing node is reused, never duplicated. Each run also republishes the node, fixes its domain access and creates any missing translations.
+- **`--dry-run`** prints, for each type, whether it would create or reuse a node. It writes nothing: no paragraph, no node, no translation, no registry entry.
+- **Empty paragraph types** are filled with sample text, links and first list values (`paragraph_fill.php`), so the component renders.
+- **Domain access** is copied from `testNodes.referenceNode` if set. Otherwise it comes from the published node of the same type that has the most domains. Without public domain access the page is 403 for anonymous visitors, and the script prints a warning.
+- **Registered automatically.** The English URL is written to `.claude/frontend-registry.json` as the component's test URL, so `/frontend <component>` finds it without `--url`. Use `--no-register` to skip this.
+- **Output** is one line per node with its English URL, and its Arabic URL if there is one.
 
-In a new project, the host content type and paragraph field are detected automatically. Set `testNodes` only to pin them or to name a reference node.
+In a new project, the host content type and paragraph field are detected automatically. Set `testNodes` only to pin them, or to name a reference node for domain access.
+
+### Automatic URL for `/frontend`
+
+`/frontend <component>` takes its page URL in this order:
+
+1. the `--url` you pass (always wins);
+2. the test URL in the registry (`component_registry.py test-url <component>`);
+3. none: the runtime checks and screenshots are skipped, and the report says so.
+
+To create the URL for a component that has none, run `test_node.py --component <component>`. To set a URL by hand, use `component_registry.py test-url <component> --set <url>`. The registry keeps its other fields when a URL is set. A registry file that is not valid JSON is never overwritten: the command stops and tells you which file to fix.
+
+---
+
+## End-to-end: the order a developer follows
+
+1. **Backend first** (only if the paragraph type or field does not exist yet). Confirm before changing config.
+2. **Test node:** `python3 .claude/skills/frontend/scripts/test_node.py --component <name>` (needs `ddev start`). It registers the page URL.
+3. **Frontend:** build or change the component, then run the theme build and `ddev drush cr`.
+4. **Checks:** `/frontend <component>`. Without `--url`, it uses the registered test URL.
+5. **Read the report:** `report.md` (findings), `checks.json` (accessibility, console, HTTP errors, LCP samples and average), `interactions.json` (step lists), and the README in the component's docs folder (screenshots and regression).
+6. **Regression:** accept a new screenshot as the baseline only after looking at it: `regression.py <slug> --accept`.
+7. **Commit** yourself. The workflow never commits.
+
+Scripts, for use outside the skill (run from the project root):
+
+```bash
+npm --prefix .claude/skills/frontend/scripts install                       # once per machine (Node 20+)
+node .claude/skills/frontend/scripts/playwright_check.mjs <url> <docs>/<slug> --widths 390,768,1440 --chrome /usr/bin/google-chrome --report-dir <reports>
+node .claude/skills/frontend/scripts/interactions.mjs <url> --widths 390,768,1440 --chrome /usr/bin/google-chrome --report-dir <reports>
+python3 .claude/skills/frontend/scripts/known_issues.py check <reports>/checks.json
+```
+
+Full validation of the workflow itself is recorded in `docs/FINAL-WORKFLOW-VALIDATION.md`.
 
 ## 6. Usage
 
@@ -376,6 +412,59 @@ Each component's README (section 6, "Every run also keeps the project's records 
 
 ---
 
+## Runtime checks: LCP, interactions and known issues
+
+**Largest Contentful Paint (LCP).** The page is loaded three times at each width. The first load also gives the screenshot and the accessibility and console results. The report shows the **average** of the three and each sample, so one slow load (for example a cold cache) can be seen. Change the count with `--lcp-runs <n>` on `playwright_check.mjs`.
+
+**HTTP errors.** `checks.json` lists every response with status 400 or above (`httpErrors`), with its URL. Console 404s are then traceable to a file.
+
+**Interaction checks.** `interactions.mjs` finds the components on the page by their markup and exercises only those, at 390, 768 and 1440 px by default (`--widths` to change):
+
+| Component | What is checked | Selectors (from the theme's markup) |
+|---|---|---|
+| Timeline, date tabs | Clicking a tab selects it and shows its panel; the arrow keys move the selection | `.timeline-tabs__tab` in `[role=tablist]` |
+| Resource carousel | Next and previous move the track and return it | `.resource-carousel__arrow--next` / `--prev`, position from the Swiper instance |
+| Accordion | Before any click, `aria-expanded` must match the closed or open panel. Then opening and closing an item, with `aria-expanded` matching each state | `.accordion .card-title` and its `.collapse` |
+
+A failed check is a finding. A carousel with nothing to scroll is reported as **skipped**, not passed. A page with none of these components is reported as having none. Each result names its width, and the step list says which step failed.
+
+**Not covered by the interaction checks:** keyboard operation of the accordion trigger (it is not a button in the current markup, so the keyboard step cannot run), and any component other than the three above.
+
+**Known accessibility issues.** Some problems are inherited from the site (for example, colour contrast from the theme palette). Record them in the project's `.claude/frontend-known-issues.json`. See `frontend-known-issues.example.json` in this repo.
+
+```json
+{
+  "accessibility": [
+    {
+      "rule": "color-contrast",
+      "note": "Site-wide text contrast below 4.5:1 from the theme palette; not fixed yet.",
+      "maxNodes": 9,
+      "recorded": "2026-12-24"
+    }
+  ]
+}
+```
+
+- Every violation is still shown in the report. A known one is listed under **known** with its note; it is never removed or hidden.
+- **NEW** means the rule is not in the list (or the component is outside the rule's `components` scope). **GREW** means the rule is known but more elements fail than `maxNodes`.
+- Every entry needs a `note`. A file that cannot be read stops the report, instead of being ignored.
+- Check a run with `python3 .claude/skills/frontend/scripts/known_issues.py check <checks.json>`.
+
+---
+
+## Known limitations
+
+- **Interaction checks cover three components**: timeline date tabs, the resource carousel, and the accordion. Other components are not exercised.
+- **The accordion trigger is not a keyboard-operable button** in the current markup, so keyboard operation cannot be tested there yet.
+- **Test nodes are created in the local database** by `test_node.py`. CI cannot create them without a site environment (see `docs/CI-PREP.md`).
+- **`test_node.py` must run where DDEV is.** Running it from a copy of the project without the site fails with a clear message.
+- **LCP is measured on local DDEV**, with no network throttling. It shows relative change, not field performance.
+- **Static reviewers** (accessibility, performance, standards) read the files. They can miss problems that only appear in the browser, which is why the runtime checks exist.
+- **Figma steps** need a Figma token in the environment and are not run without a Figma URL.
+- **Screenshot comparison without Pillow** is an exact byte compare, so renderer noise shows as a change.
+
+---
+
 ## 11. Troubleshooting
 
 | Problem | Fix |
@@ -390,6 +479,14 @@ Each component's README (section 6, "Every run also keeps the project's records 
 | Figma tools are missing | `/mcp` must show `framelink-figma-mcp` connected; check `FIGMA_API_KEY` is exported in the shell that starts Claude Code |
 | Screenshots fail | `screenshotNode` must be Node 20+. If the script exits with code 3, run `npm --prefix .claude/skills/frontend/scripts install`. Chrome must be installed (or set `screenshotChrome`), and the local site must be reachable (`ddev start`) |
 | Build fails after Claude edits JS | Check your ESLint `ecmaVersion`. Old gulp setups (ES2015) fail on `?.`, `??`, `async/await` |
+| `test_node.py` says DDEV is not running | Start the site with `ddev start` in the project, then run it again. `--dry-run` works the same way and also needs DDEV |
+| A test page returns 403 | Anonymous visitors cannot see it. Set `testNodes.referenceNode` to a public node in `frontend.config.json`, then run `test_node.py` again |
+| `component_registry.py` says the registry is not valid JSON | Fix or move `.claude/frontend-registry.json`. The tool stops rather than overwrite it |
+| `/frontend` skips the runtime checks | No URL: pass `--url`, or register one with `test_node.py --component <component>` |
+| An interaction check fails | Open the page in a browser and try the control yourself. The step list in `interactions.json` says which step failed |
+| LCP varies a lot between samples | The first load is often a cold cache. Use the average, or raise `--lcp-runs` |
+| The console shows 404 errors | Open `checks.json` and read `httpErrors`: it names each URL. A missing image on test content is not a component bug |
+| `--url` and the registry disagree | `--url` always wins. Run `component_registry.py test-url <component>` to see the registered URL |
 | The stop gate keeps asking | It blocks only once per identical problem set. Set `"reviewGate": "warn"` to only get summaries |
 
 ---
@@ -433,6 +530,8 @@ Then remove the hook entries from `.claude/settings.json`, or restore `.claude/s
 │       ├── test_node.py                  creates or reuses a test node per paragraph type (through DDEV drush)
 │       ├── test_node.php                 the Drupal side of test_node.py: node, paragraph, domain access, translations
 │       ├── paragraph_fill.php            fills empty paragraph fields on test nodes with sample content
+│       ├── interactions.mjs              timeline tabs, resource carousel and accordion checks (Playwright)
+│       ├── known_issues.py               known accessibility issues: classify NEW / known / GREW
 │       ├── playwright_check.mjs          three final screenshots and runtime checks (console, axe, LCP) with Playwright
 │       ├── capture.mjs                   raw full-page captures over Chrome DevTools (no npm packages; not used for docs)
 │       └── package.json                  Playwright and axe-core, installed with npm in this folder

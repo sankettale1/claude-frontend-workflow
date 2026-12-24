@@ -7,6 +7,8 @@ Standard library only. Run from the repository root:
 Pillow is optional: the image-diff tests are skipped when it is not installed.
 Every test works in its own temporary folder, so nothing outside it is touched.
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -20,6 +22,7 @@ SCRIPTS = REPO / '.claude' / 'skills' / 'frontend' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 
 import component_doc  # noqa: E402
+import known_issues  # noqa: E402
 import component_registry  # noqa: E402
 import detect_project  # noqa: E402
 import regression  # noqa: E402
@@ -402,6 +405,292 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn('## Summary for stakeholders', readme)
             self.assertIn('m1', readme)
             self.assertIn('nothing blocking', readme)
+
+
+
+ACCORDION_FIXTURE = """<!doctype html><title>accordion</title>
+<div class="accordion"><div class="card">
+<div class="card-title" role="button" tabindex="0" aria-expanded="false">Item</div>
+<div class="collapse line-body" id="c1">Body text</div></div></div>
+<script>
+var t = document.querySelector('.card-title'), c = document.querySelector('.collapse');
+t.addEventListener('click', function () {
+  var open = !c.classList.contains('show');
+  c.classList.toggle('show', open);
+  %s
+});
+</script>"""
+
+PLAIN_FIXTURE = '<!doctype html><title>plain</title><h1>No widgets here</h1>'
+
+
+def can_run_browser():
+    return node_major() >= 20 and (SCRIPTS / 'node_modules' / 'playwright-core').is_dir() and Path(CHROME).exists()
+
+
+class RegistryTestUrlTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / '.claude').mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_registry(self, data):
+        (self.root / '.claude' / 'frontend-registry.json').write_text(json.dumps(data))
+
+    def test_set_test_url_keeps_existing_fields(self):
+        self.write_registry({'components': {'hero-banner': {
+            'name': 'hero-banner', 'files': ['a.twig'], 'notes': ['2026-01-01: built'], 'lastStatus': 'built'}}})
+        component_registry.set_test_url(self.root, 'Hero banner', 'https://x.ddev.site/en/node/1', 1)
+        entry = component_registry.load(self.root)['components']['hero-banner']
+        self.assertEqual(entry['testUrl'], 'https://x.ddev.site/en/node/1')
+        self.assertEqual(entry['testNid'], 1)
+        self.assertEqual(entry['files'], ['a.twig'])
+        self.assertEqual(entry['notes'], ['2026-01-01: built'])
+        self.assertEqual(entry['lastStatus'], 'built')
+
+    def test_missing_url_prints_how_to_create_one(self):
+        self.write_registry({'components': {}})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = component_registry.cmd_test_url(self.root, 'stats-highlight', None, None, False)
+        self.assertEqual(code, 1)
+        self.assertIn('test_node.py stats_highlight', err.getvalue())
+
+    def test_registered_url_is_printed(self):
+        component_registry.set_test_url(self.root, 'stats-highlight', 'https://x/en/node/9', 9)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = component_registry.cmd_test_url(self.root, 'Stats highlight', None, None, False)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), 'https://x/en/node/9')
+
+    def test_unreadable_registry_is_not_overwritten(self):
+        path = self.root / '.claude' / 'frontend-registry.json'
+        path.write_text('{not json')
+        with self.assertRaises(component_registry.RegistryError):
+            component_registry.set_test_url(self.root, 'x', 'https://x', 1)
+        self.assertEqual(path.read_text(), '{not json')
+
+    def test_old_records_without_test_url_still_work(self):
+        self.write_registry({'components': {'card': {'name': 'card', 'lastStatus': 'built', 'files': []}}})
+        self.assertIsNone(component_registry.load(self.root)['components']['card'].get('testUrl'))
+
+
+class KnownIssuesTests(unittest.TestCase):
+    axe = [
+        {'id': 'color-contrast', 'impact': 'serious', 'nodes': 9, 'help': 'contrast'},
+        {'id': 'link-name', 'impact': 'serious', 'nodes': 1, 'help': 'links'},
+    ]
+
+    def test_unknown_rule_is_new(self):
+        out = known_issues.classify(self.axe, [], 'card')
+        self.assertEqual({i['id']: i['status'] for i in out}, {'color-contrast': 'new', 'link-name': 'new'})
+
+    def test_known_rule_without_limit_is_known_and_keeps_note(self):
+        known = [{'rule': 'color-contrast', 'note': 'site palette'}]
+        out = {i['id']: i for i in known_issues.classify(self.axe, known, 'card')}
+        self.assertEqual(out['color-contrast']['status'], 'known')
+        self.assertEqual(out['color-contrast']['note'], 'site palette')
+        self.assertEqual(out['link-name']['status'], 'new')
+
+    def test_more_elements_than_accepted_is_grew(self):
+        known = [{'rule': 'color-contrast', 'note': 'site palette', 'maxNodes': 4}]
+        status = known_issues.classify(self.axe, known, 'card')[0]['status']
+        self.assertEqual(status, 'grew')
+
+    def test_scope_limits_the_known_issue_to_listed_components(self):
+        known = [{'rule': 'color-contrast', 'note': 'only hero', 'components': ['hero']}]
+        self.assertEqual(known_issues.classify(self.axe, known, 'card')[0]['status'], 'new')
+        self.assertEqual(known_issues.classify(self.axe, known, 'hero')[0]['status'], 'known')
+
+    def test_nothing_is_dropped(self):
+        checks = {'widths': {'mobile': {'width': 390, 'axeViolations': self.axe}}}
+        known = [{'rule': 'color-contrast', 'note': 'site palette'}]
+        summary = known_issues.summarise(checks, known, 'card')['mobile']
+        self.assertEqual(len(summary['new']) + len(summary['known']) + len(summary['grew']), 2)
+
+    def test_entry_without_note_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            Path(tmp, '.claude', 'frontend-known-issues.json').write_text(
+                json.dumps({'accessibility': [{'rule': 'color-contrast', 'note': '  '}]}))
+            with self.assertRaises(known_issues.KnownIssuesError):
+                known_issues.load(Path(tmp))
+
+
+class TestNodeHelperTests(unittest.TestCase):
+    def test_component_names_become_type_names(self):
+        self.assertEqual(test_node.normalise_component('Timeline-Component'), 'timeline_component')
+
+    def test_sets_are_parsed_and_checked(self):
+        self.assertEqual(test_node.parse_sets(['paragraph_view_mode=statement']), {'paragraph_view_mode': 'statement'})
+        with self.assertRaises(SystemExit):
+            test_node.parse_sets(['bad'])
+
+    def test_variant_registers_under_its_own_slug(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            key = test_node.register(Path(tmp), 'full_width_banner', {'paragraph_view_mode': 'gradient_text_only'},
+                                     {'url': 'https://x/en/node/5', 'nid': 5})
+            self.assertEqual(key, 'full-width-banner-gradient-text-only')
+            data = component_registry.load(Path(tmp))['components']
+            self.assertEqual(data[key]['testUrl'], 'https://x/en/node/5')
+            self.assertEqual(data[key]['testNid'], 5)
+
+
+class InteractionTests(unittest.TestCase):
+    INTERACTIONS = SCRIPTS / 'interactions.mjs'
+
+    def run_on(self, html, tmp):
+        page = Path(tmp) / 'page.html'
+        page.write_text(html)
+        return subprocess.run([NODE, str(self.INTERACTIONS), page.as_uri(), '--chrome', CHROME,
+                               '--report-dir', str(Path(tmp) / 'report')],
+                              capture_output=True, text=True, timeout=120)
+
+    def test_refuses_to_run_without_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lone = Path(tmp) / 'interactions.mjs'
+            lone.write_text(self.INTERACTIONS.read_text())
+            result = subprocess.run([NODE, str(lone), 'http://localhost:1/'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_accordion_passes_when_state_and_aria_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_on(ACCORDION_FIXTURE % "t.setAttribute('aria-expanded', String(open));", tmp)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            data = json.loads((Path(tmp) / 'report' / 'interactions.json').read_text())
+            self.assertEqual([(r['width'], r['name'], r['status']) for r in data['results']],
+                             [(390, 'accordion', 'passed'), (768, 'accordion', 'passed'), (1440, 'accordion', 'passed')])
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_accordion_fails_when_aria_expanded_is_wrong(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_on(ACCORDION_FIXTURE % '', tmp)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            data = json.loads((Path(tmp) / 'report' / 'interactions.json').read_text())
+            self.assertEqual(data['results'][0]['status'], 'failed')
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_accordion_fails_when_initial_aria_is_wrong(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            html = ACCORDION_FIXTURE % "t.setAttribute('aria-expanded', String(open));"
+            html = html.replace('aria-expanded="false"', 'aria-expanded="true"', 1)
+            run = self.run_on(html, tmp)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            data = json.loads((Path(tmp) / 'report' / 'interactions.json').read_text())
+            self.assertIn('initial aria-expanded', data['results'][0]['message'] if 'message' in data['results'][0] else run.stdout)
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_page_without_widgets_is_not_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_on(PLAIN_FIXTURE, tmp)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('no interactive components', run.stdout)
+
+
+class LcpRunsTests(unittest.TestCase):
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_lcp_is_the_average_of_every_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'page.html'
+            page.write_text('<!doctype html><title>t</title><h1>Hello</h1>')
+            comp = Path(tmp) / 'comp'
+            run = subprocess.run([NODE, str(PLAYWRIGHT_CHECK), page.as_uri(), str(comp), '--widths', '390',
+                                  '--chrome', CHROME, '--lcp-runs', '2', '--report-dir', str(Path(tmp) / 'r')],
+                                 capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            data = json.loads((Path(tmp) / 'r' / 'checks.json').read_text())
+            w = data['widths']['w390']
+            self.assertEqual(len(w['lcpSamples']), 2)
+            known = [x for x in w['lcpSamples'] if x is not None]
+            self.assertEqual(w['lcpMs'], round(sum(known) / len(known)))
+
+
+
+LIVE_PROJECT = os.environ.get('FE_LIVE_PROJECT')
+LIVE_PAGE = os.environ.get('FE_LIVE_PAGE')
+
+
+class FailureHandlingTests(unittest.TestCase):
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_unreachable_page_keeps_old_screenshots_and_explains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            comp = Path(tmp) / 'comp'
+            (comp / 'screenshots').mkdir(parents=True)
+            (comp / 'screenshots' / 'desktop.png').write_bytes(b'old')
+            run = subprocess.run([NODE, str(PLAYWRIGHT_CHECK), 'http://127.0.0.1:9/', str(comp), '--chrome', CHROME],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn('Could not load', run.stderr)
+            self.assertEqual((comp / 'screenshots' / 'desktop.png').read_bytes(), b'old')
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_interactions_run_at_every_requested_width(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'page.html'
+            page.write_text(ACCORDION_FIXTURE % "t.setAttribute('aria-expanded', String(open));")
+            run = subprocess.run([NODE, str(SCRIPTS / 'interactions.mjs'), page.as_uri(), '--widths', '390,768',
+                                  '--chrome', CHROME, '--report-dir', str(Path(tmp) / 'r')],
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            data = json.loads((Path(tmp) / 'r' / 'interactions.json').read_text())
+            self.assertEqual(data['widths'], [390, 768])
+            self.assertEqual(sorted(r['width'] for r in data['results']), [390, 768])
+
+
+class LocalUrlTests(unittest.TestCase):
+    def test_missing_local_url_gives_a_clear_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            Path(tmp, '.claude', 'frontend.config.json').write_text(json.dumps({'localUrl': None}))
+            conf = test_node.settings(Path(tmp))
+            self.assertEqual(conf['localUrl'], '')
+            with self.assertRaises(SystemExit) as ctx:
+                test_node.ensure_node(Path(tmp), conf, 'accordion', {}, [], True)
+            self.assertIn('localUrl is not set', str(ctx.exception))
+
+
+class RegistryAtomicTests(unittest.TestCase):
+    def test_save_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            component_registry.set_test_url(Path(tmp), 'card', 'https://x/en/node/2', 2)
+            names = sorted(p.name for p in (Path(tmp) / '.claude').iterdir())
+            self.assertEqual(names, ['frontend-registry.json'])
+            self.assertEqual(component_registry.load(Path(tmp))['components']['card']['testNid'], 2)
+
+
+@unittest.skipUnless(LIVE_PROJECT and LIVE_PAGE, 'set FE_LIVE_PROJECT (a DDEV project with testNodes) and FE_LIVE_PAGE')
+class LiveDrupalTests(unittest.TestCase):
+    """Runs against a real site. Needs DDEV running. Reuses existing test nodes only."""
+    SCRIPT = SCRIPTS / 'test_node.py'
+
+    def run_node(self, *args):
+        return subprocess.run([sys.executable, str(self.SCRIPT), *args, '--json'], cwd=LIVE_PROJECT,
+                              capture_output=True, text=True, timeout=600)
+
+    def test_dry_run_writes_nothing(self):
+        registry = Path(LIVE_PROJECT) / '.claude' / 'frontend-registry.json'
+        before = registry.read_bytes() if registry.exists() else None
+        run = subprocess.run([sys.executable, str(self.SCRIPT), 'stats_highlight', '--dry-run'], cwd=LIVE_PROJECT,
+                             capture_output=True, text=True, timeout=600)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('dry run: nothing was written', run.stdout)
+        self.assertEqual(registry.read_bytes() if registry.exists() else None, before)
+
+    def test_repeat_run_reuses_the_same_node(self):
+        first = self.run_node('stats_highlight', '--no-register')
+        second = self.run_node('stats_highlight', '--no-register')
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        nid1, nid2 = json.loads(first.stdout)[0]['nid'], json.loads(second.stdout)[0]['nid']
+        self.assertEqual(nid1, nid2)
+        self.assertEqual(json.loads(second.stdout)[0]['source'], 'existing')
 
 
 if __name__ == '__main__':

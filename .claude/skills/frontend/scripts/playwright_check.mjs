@@ -11,7 +11,9 @@
  * each run, so the folder keeps only the final captures.
  *
  * With --report-dir, writes <dir>/checks.json: console errors, failed requests,
- * axe violations and LCP per width.
+ * axe violations and LCP per width. LCP is measured on --lcp-runs loads (default 3); the
+ * reported lcpMs is their average and lcpSamples keeps each run. The screenshot, console
+ * errors and axe run use the first load only.
  *
  * Needs Node 20+ and the packages in this folder: npm --prefix .claude/skills/frontend/scripts install
  * Without --chrome, Playwright uses its own browser (npx playwright install chromium).
@@ -41,12 +43,13 @@ const AXE_RUN = `(async () => {
 })()`;
 
 function parseArgs(argv) {
-  const opts = { widths: '390,768,1440', chrome: null, reportDir: null };
+  const opts = { widths: '390,768,1440', chrome: null, reportDir: null, lcpRuns: 3 };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--widths') opts.widths = argv[++i];
     else if (argv[i] === '--chrome') opts.chrome = argv[++i];
     else if (argv[i] === '--report-dir') opts.reportDir = argv[++i];
+    else if (argv[i] === '--lcp-runs') opts.lcpRuns = Math.max(1, Number(argv[++i]) || 3);
     else positional.push(argv[i]);
   }
   return { url: positional[0], componentDir: positional[1], ...opts };
@@ -63,40 +66,68 @@ function loadPackages() {
   }
 }
 
-async function capture(pkgs, url, widths, chrome) {
+function average(values) {
+  const nums = values.filter((v) => typeof v === 'number');
+  if (!nums.length) return null;
+  return Math.round(nums.reduce((a, b) => a + b, 0) / nums.length);
+}
+
+async function measureLoad(browser, url, width, ignoreHTTPSErrors, first) {
+  const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, ignoreHTTPSErrors });
+  const page = await ctx.newPage();
+  const consoleErrors = [];
+  const failedRequests = [];
+  const httpErrors = [];
+  if (first) {
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
+    page.on('requestfailed', (r) => failedRequests.push(r.url().slice(0, 200)));
+    page.on('response', (r) => { if (r.status() >= 400) httpErrors.push(`${r.status()} ${r.url().slice(0, 200)}`); });
+  }
+  await page.addInitScript(LCP_OBSERVER);
+  await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(SCROLL_PASS);
+  await page.waitForTimeout(300);
+  const lcp = await page.evaluate(() => window.__lcp);
+  return { ctx, page, lcp, consoleErrors, failedRequests, httpErrors };
+}
+
+async function capture(pkgs, url, widths, chrome, lcpRuns) {
   const browser = await pkgs.chromium.launch({ headless: true, ...(chrome ? { executablePath: chrome } : {}) });
   const ignoreHTTPSErrors = /\.ddev\.site$|^localhost$|^127\.0\.0\.1$/.test(new URL(url).hostname);
   const work = mkdtempSync(join(tmpdir(), 'pwcheck-'));
   const shots = [];
-  const checks = { url, date: new Date().toISOString().slice(0, 10), widths: {} };
+  const checks = { url, date: new Date().toISOString().slice(0, 10), lcpRuns, widths: {} };
   try {
     for (const width of widths) {
       const label = widths.length === 3 ? LABELS[widths.indexOf(width)] : `w${width}`;
-      const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, ignoreHTTPSErrors });
-      const page = await ctx.newPage();
-      const consoleErrors = [];
-      const failedRequests = [];
-      page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
-      page.on('requestfailed', (r) => failedRequests.push(r.url().slice(0, 200)));
-      await page.addInitScript(LCP_OBSERVER);
-      await page.goto(url, { waitUntil: 'load', timeout: 60000 });
-      await page.evaluate(() => document.fonts.ready);
-      await page.evaluate(SCROLL_PASS);
-      await page.waitForTimeout(300);
-      const lcp = await page.evaluate(() => window.__lcp);
-      const file = join(work, `${label}.png`);
-      await page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
-      await page.addScriptTag({ content: pkgs.axe });
-      const axeViolations = await page.evaluate(AXE_RUN);
+      const samples = [];
+      let first = null;
+      for (let run = 0; run < lcpRuns; run++) {
+        const load = await measureLoad(browser, url, width, ignoreHTTPSErrors, run === 0);
+        samples.push(load.lcp === null ? null : Math.round(load.lcp));
+        if (run === 0) {
+          first = load;
+          const file = join(work, `${label}.png`);
+          await load.page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
+          await load.page.addScriptTag({ content: pkgs.axe });
+          first.axeViolations = await load.page.evaluate(AXE_RUN);
+          first.file = file;
+          await load.ctx.close();
+        } else {
+          await load.ctx.close();
+        }
+      }
       checks.widths[label] = {
         width,
-        consoleErrors,
-        failedRequests,
-        axeViolations,
-        lcpMs: lcp === null ? null : Math.round(lcp),
+        consoleErrors: first.consoleErrors,
+        failedRequests: first.failedRequests,
+        httpErrors: first.httpErrors,
+        axeViolations: first.axeViolations,
+        lcpMs: average(samples),
+        lcpSamples: samples,
       };
-      shots.push({ label, file, width });
-      await ctx.close();
+      shots.push({ label, file: first.file, width });
     }
   } finally {
     await browser.close();
@@ -105,9 +136,9 @@ async function capture(pkgs, url, widths, chrome) {
 }
 
 async function main() {
-  const { url, componentDir, widths: widthsArg, chrome, reportDir } = parseArgs(process.argv.slice(2));
+  const { url, componentDir, widths: widthsArg, chrome, reportDir, lcpRuns } = parseArgs(process.argv.slice(2));
   if (!url || !componentDir) {
-    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir]');
+    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir] [--lcp-runs 3]');
     return 1;
   }
   if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -120,7 +151,7 @@ async function main() {
     return 3;
   }
   const widths = widthsArg.split(',').map(Number).sort((a, b) => a - b);
-  const { shots, checks, work } = await capture(pkgs, url, widths, chrome);
+  const { shots, checks, work } = await capture(pkgs, url, widths, chrome, lcpRuns);
 
   const shotsDir = join(componentDir, 'screenshots');
   mkdirSync(shotsDir, { recursive: true });
@@ -141,7 +172,15 @@ async function main() {
   return 0;
 }
 
+function explain(err, url) {
+  const first = String(err.message || err).split('\n')[0];
+  if (/net::ERR_|Timeout|page\.goto/.test(first)) {
+    return `Could not load ${url}: ${first}\n  Check that the page is running (ddev start), that the URL is right, and that it is not a blocked port.`;
+  }
+  return first;
+}
+
 main().then((code) => { process.exitCode = code; }).catch((err) => {
-  console.error(err.message);
+  console.error(explain(err, process.argv[2] || ''));
   process.exitCode = 1;
 });
