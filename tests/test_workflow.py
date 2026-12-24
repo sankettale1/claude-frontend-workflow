@@ -308,6 +308,103 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
 
 
+class InstallerSafetyTests(unittest.TestCase):
+    def _install(self, target, *flags):
+        return subprocess.run(['bash', str(REPO / 'install.sh'), str(target), *flags],
+                              capture_output=True, text=True, cwd=REPO)
+
+    def test_repeat_install_keeps_the_original_settings_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            (root / '.claude').mkdir()
+            original = {'hooks': {}, 'mine': True}
+            (root / '.claude' / 'settings.json').write_text(json.dumps(original))
+            self.assertEqual(self._install(root).returncode, 0)
+            backup = (root / '.claude' / 'settings.json.bak').read_text()
+            self.assertEqual(json.loads(backup), original)
+            again = self._install(root)
+            self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+            self.assertEqual((root / '.claude' / 'settings.json.bak').read_text(), backup)
+            self.assertIn('unchanged', again.stdout)
+
+    def test_no_python_bytecode_is_copied_into_the_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            self.assertEqual(list((root / '.claude').rglob('__pycache__')), [])
+
+    def test_broken_settings_json_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            (root / '.claude').mkdir()
+            (root / '.claude' / 'settings.json').write_text('{not json')
+            out = self._install(root)
+            self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+            self.assertIn('not valid JSON', out.stderr)
+            self.assertFalse((root / '.claude' / 'skills').exists())
+            self.assertFalse((root / '.claude' / 'frontend.config.json').exists())
+
+    def test_force_keeps_config_registry_and_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            (root / '.claude' / 'frontend.config.json').write_text('{"mine": true}')
+            (root / '.claude' / 'frontend-registry.json').write_text('{"components": {"x": {"testUrl": "https://keep"}}}')
+            report = root / 'web' / 'themes' / 'custom' / 'acme' / 'docs' / 'frontend-reviews' / 'x' / 'report.md'
+            report.parent.mkdir(parents=True)
+            report.write_text('kept')
+            out = self._install(root, '--force')
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn('"mine"', (root / '.claude' / 'frontend.config.json').read_text())
+            self.assertIn('https://keep', (root / '.claude' / 'frontend-registry.json').read_text())
+            self.assertEqual(report.read_text(), 'kept')
+
+    def test_force_reports_files_no_longer_shipped_without_deleting_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            old = root / '.claude' / 'skills' / 'frontend' / 'scripts' / 'retired_tool.py'
+            old.write_text('print(1)\n')
+            out = self._install(root, '--force')
+            self.assertIn('retired_tool.py', out.stdout)
+            self.assertTrue(old.exists())
+
+    def test_verify_passes_on_an_installed_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            out = self._install(root, '--verify')
+            self.assertIn('scripts installed', out.stdout)
+            self.assertIn('hooks registered', out.stdout)
+            self.assertNotIn('FAIL ', out.stdout)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_verify_fails_on_an_unreadable_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            (root / '.claude' / 'frontend-registry.json').write_text('{broken')
+            out = self._install(root, '--verify')
+            self.assertEqual(out.returncode, 1)
+            self.assertIn('component registry', out.stdout)
+
+    def test_verify_warns_when_local_url_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            out = self._install(root, '--verify')
+            self.assertIn('WARN', out.stdout)
+            self.assertIn('localUrl', out.stdout)
+
+
 class ComponentFilesTests(unittest.TestCase):
     def test_preprocess_feeding_a_template_variable_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -539,6 +636,71 @@ class TestNodeHelperTests(unittest.TestCase):
             data = component_registry.load(Path(tmp))['components']
             self.assertEqual(data[key]['testUrl'], 'https://x/en/node/5')
             self.assertEqual(data[key]['testNid'], 5)
+
+
+class MissingKnownIssuesFileTests(unittest.TestCase):
+    def test_project_without_known_issues_file_still_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            self.assertEqual(known_issues.load(Path(tmp)), [])
+            out = known_issues.classify([{'id': 'color-contrast', 'nodes': 2}], [], 'card')
+            self.assertEqual(out[0]['status'], 'new')
+
+
+class RunSummaryTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'run_summary.py'
+
+    def make_run(self, tmp, known=None):
+        root = Path(tmp)
+        (root / '.claude').mkdir()
+        (root / '.claude' / 'frontend.config.json').write_text('{}')
+        if known is not None:
+            (root / '.claude' / 'frontend-known-issues.json').write_text(json.dumps(known))
+        folder = root / 'reports' / 'card-2026-12-24'
+        folder.mkdir(parents=True)
+        (folder / 'checks.json').write_text(json.dumps({
+            'url': 'https://x/en/node/1', 'date': '2026-12-24',
+            'widths': {'mobile': {'width': 390, 'consoleErrors': [], 'failedRequests': [], 'httpErrors': [],
+                                  'axeViolations': [{'id': 'color-contrast', 'impact': 'serious', 'nodes': 2},
+                                                    {'id': 'label', 'impact': 'critical', 'nodes': 1}],
+                                  'lcpMs': 300, 'lcpSamples': [280, 300, 320]}}}))
+        (folder / 'interactions.json').write_text(json.dumps({
+            'url': 'https://x/en/node/1', 'date': '2026-12-24', 'widths': [390],
+            'results': [{'name': 'accordion', 'width': 390, 'status': 'failed', 'message': 'aria wrong', 'steps': []}]}))
+        return root, folder
+
+    def run_summary(self, root, folder):
+        out = subprocess.run([sys.executable, str(self.SCRIPT), str(folder), '--component', 'card'],
+                             cwd=root, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return (folder / 'summary.md').read_text()
+
+    def test_new_and_known_are_kept_apart_and_a_fail_is_never_known(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = self.make_run(tmp, known={'accessibility': [
+                {'rule': 'color-contrast', 'note': 'site palette'}]})
+            md = self.run_summary(root, folder)
+            self.assertIn('NEW/GREW: label (1); known: color-contrast (2)', md)
+            self.assertIn('| 390px accessibility | FAIL | component defect |', md)
+            self.assertIn('| 390px accordion | FAIL | component defect | aria wrong |', md)
+            self.assertIn('| 390px LCP | PASS |', md)
+            self.assertIn('average 300 ms of 3 loads: 280, 300, 320 ms', md)
+
+    def test_missing_checks_are_skipped_with_a_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = self.make_run(tmp)
+            (folder / 'checks.json').unlink()
+            (folder / 'interactions.json').unlink()
+            md = self.run_summary(root, folder)
+            self.assertIn('| Playwright checks | SKIPPED | environment |', md)
+            self.assertIn('| interactions | SKIPPED | environment |', md)
+
+    def test_invalid_known_issues_file_stops_the_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, folder = self.make_run(tmp, known={'accessibility': [{'rule': 'color-contrast', 'note': ' '}]})
+            out = subprocess.run([sys.executable, str(self.SCRIPT), str(folder)], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn('needs a "rule" and a non-empty "note"', out.stderr)
 
 
 class InteractionTests(unittest.TestCase):
