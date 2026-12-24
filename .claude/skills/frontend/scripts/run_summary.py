@@ -13,6 +13,8 @@ Categories, so a failure is never mistaken for another kind of problem:
   workflow failure      a check that should have produced a file did not
   environment           the check could not run here (no URL, no packages, no site)
   known issue           an inherited problem listed in .claude/frontend-known-issues.json
+  outside component     with a scope (playwright_check.mjs --scope), a problem elsewhere on the
+                        page, such as the site header; reported as WARN, not as a component FAIL
 
 Known issues are shown with their note. They are never counted as passing.
 """
@@ -37,10 +39,40 @@ def cell(s):
     return str(s if s is not None else '').replace('|', '\\|').replace('\n', ' ')
 
 
+def split_by_scope(violations):
+    inside, outside = [], []
+    for v in violations:
+        n_in = v.get('scopeNodes', 0) or 0
+        n_out = (v.get('nodes', 0) or 0) - n_in
+        if n_in:
+            inside.append({**v, 'nodes': n_in})
+        if n_out > 0:
+            outside.append({**v, 'nodes': n_out})
+    return inside, outside
+
+
+def describe(items):
+    return ', '.join(f"{i['id']} ({i.get('nodes')})" for i in items) or '-'
+
+
+def first_targets(items, limit=3):
+    out = []
+    for i in items:
+        out.extend(i.get('targets') or [])
+    return '; '.join(out[:limit])
+
+
 def accessibility_rows(checks, known):
     rows = []
+    scope = checks.get('scope')
     for label, w in (checks.get('widths') or {}).items():
-        classified = known_issues.classify(w.get('axeViolations', []), known, checks.get('component'))
+        width = w.get('width')
+        violations = w.get('axeViolations', [])
+        if scope and w.get('scopeFound') is False:
+            rows.append((f'{width}px component on page', 'FAIL', 'environment',
+                         f'{scope} is not on the page: the test page does not render the component'))
+        component, page = split_by_scope(violations) if scope else (violations, [])
+        classified = known_issues.classify(component, known, checks.get('component'))
         new = [i for i in classified if i['status'] in ('new', 'grew')]
         kn = [i for i in classified if i['status'] == 'known']
         if new:
@@ -49,10 +81,20 @@ def accessibility_rows(checks, known):
             status, cat = 'KNOWN', 'known issue'
         else:
             status, cat = 'PASS', ''
-        ids = ', '.join(f"{i['id']} ({i.get('nodes')})" for i in new) or '-'
-        known_ids = ', '.join(f"{i['id']} ({i.get('nodes')})" for i in kn) or '-'
-        rows.append((f'{w.get("width")}px accessibility', status, cat,
-                     f'NEW/GREW: {ids}; known: {known_ids}'))
+        where = f' in {scope}' if scope else ''
+        detail = f'NEW/GREW{where}: {describe(new)}; known: {describe(kn)}'
+        if new and first_targets(new):
+            detail += f'; elements: {first_targets(new)}'
+        if not (scope and w.get('scopeFound') is False):
+            rows.append((f'{width}px accessibility', status, cat, detail))
+        if page:
+            page_classified = known_issues.classify(page, known, checks.get('component'))
+            page_new = [i for i in page_classified if i['status'] in ('new', 'grew')]
+            page_known = [i for i in page_classified if i['status'] == 'known']
+            rows.append((f'{width}px accessibility outside component',
+                         'WARN' if page_new else 'KNOWN', 'outside component' if page_new else 'known issue',
+                         f'outside {scope}: {describe(page_new)}; known: {describe(page_known)}'
+                         + (f'; elements: {first_targets(page_new)}' if page_new else '')))
         console = len(w.get('consoleErrors', []))
         http = w.get('httpErrors', [])
         if console or http:

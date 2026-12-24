@@ -197,9 +197,9 @@ class RegressionTests(unittest.TestCase):
         self.base.mkdir()
         (self.base / 'desktop.png').write_bytes(b'AAAA')
         (self.shots / 'desktop.png').write_bytes(b'AAAA')
-        if HAVE_PIL:
-            self.skipTest('byte fallback only runs without Pillow')
-        self.assertEqual(regression.compare(self.shots, self.base, 0.1)['desktop.png']['result'], 'same')
+        from unittest import mock
+        with mock.patch.dict(sys.modules, {'PIL': None}):
+            self.assertEqual(regression.compare(self.shots, self.base, 0.1)['desktop.png']['result'], 'same')
 
     @unittest.skipUnless(HAVE_PIL, 'needs Pillow')
     def test_pixel_diff_flags_a_real_change(self):
@@ -795,6 +795,262 @@ class LcpRunsTests(unittest.TestCase):
             known = [x for x in w['lcpSamples'] if x is not None]
             self.assertEqual(w['lcpMs'], round(sum(known) / len(known)))
 
+
+class ScopedAxeTests(unittest.TestCase):
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_targets_and_scope_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'page.html'
+            page.write_text('<!doctype html><html lang="en"><title>t</title><main>'
+                            '<header class="site"><img src="data:," id="outside-img"></header>'
+                            '<section class="card"><img src="data:," id="inside-img"></section></main></html>')
+            report = Path(tmp) / 'report'
+            run = subprocess.run([NODE, str(PLAYWRIGHT_CHECK), page.as_uri(), str(Path(tmp) / 'comp'),
+                                  '--widths', '390', '--chrome', CHROME, '--report-dir', str(report),
+                                  '--scope', '.card'], capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            checks = json.loads((report / 'checks.json').read_text())
+            self.assertEqual(checks['scope'], '.card')
+            w = next(iter(checks['widths'].values()))
+            self.assertTrue(w['scopeFound'])
+            alt = next(v for v in w['axeViolations'] if v['id'] == 'image-alt')
+            self.assertEqual(alt['nodes'], 2)
+            self.assertEqual(alt['scopeNodes'], 1)
+            self.assertIn('#inside-img', alt['targets'])
+            self.assertTrue(alt['summary'])
+            self.assertEqual(w['componentBox']['width'], 390 - 16)
+            self.assertTrue((report / 'component-390.png').exists())
+
+
+class ScopedSummaryTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'run_summary.py'
+
+    def summary(self, width_data, scope='.card'):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.claude').mkdir()
+            (root / '.claude' / 'frontend.config.json').write_text('{}')
+            folder = root / 'r'
+            folder.mkdir()
+            base = {'width': 390, 'consoleErrors': [], 'failedRequests': [], 'httpErrors': [], 'lcpMs': 100,
+                    'lcpSamples': [100]}
+            (folder / 'checks.json').write_text(json.dumps({'url': 'u', 'date': 'd', 'scope': scope,
+                                                            'widths': {'mobile': {**base, **width_data}}}))
+            out = subprocess.run([sys.executable, str(self.SCRIPT), str(folder)], cwd=root,
+                                 capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            return (folder / 'summary.md').read_text()
+
+    def test_page_problems_are_warnings_and_component_problems_fail(self):
+        md = self.summary({'scopeFound': True, 'axeViolations': [
+            {'id': 'color-contrast', 'impact': 'serious', 'nodes': 3, 'scopeNodes': 0, 'targets': ['.site a']},
+            {'id': 'image-alt', 'impact': 'critical', 'nodes': 2, 'scopeNodes': 1,
+             'targets': ['.card img', '.site img']}]})
+        self.assertIn('| 390px accessibility | FAIL | component defect | NEW/GREW in .card: image-alt (1)', md)
+        self.assertIn('elements: .card img', md)
+        self.assertIn('| 390px accessibility outside component | WARN | outside component |', md)
+        self.assertIn('color-contrast (3), image-alt (1)', md)
+
+    def test_clean_component_passes_despite_page_problems(self):
+        md = self.summary({'scopeFound': True, 'axeViolations': [
+            {'id': 'color-contrast', 'impact': 'serious', 'nodes': 3, 'scopeNodes': 0}]})
+        self.assertIn('| 390px accessibility | PASS |', md)
+        self.assertIn('| 390px accessibility outside component | WARN |', md)
+
+    def test_missing_component_fails_instead_of_passing(self):
+        md = self.summary({'scopeFound': False, 'axeViolations': []})
+        self.assertIn('| 390px component on page | FAIL | environment | .card is not on the page', md)
+        self.assertNotIn('| 390px accessibility |', md)
+
+
+class FigmaFetchTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'figma_fetch.py'
+    NODE_DOC = {'nodes': {'8:5484': {'document': {
+        'name': 'Pledge', 'type': 'FRAME', 'absoluteBoundingBox': {'width': 100, 'height': 50},
+        'fills': [{'type': 'SOLID', 'color': {'r': 1, 'g': 1, 'b': 1}}],
+        'children': [{'type': 'TEXT', 'characters': 'Hello', 'fills': [{'type': 'SOLID', 'color': {'r': 0, 'g': 0, 'b': 0}}],
+                      'style': {'fontFamily': 'Roboto', 'fontWeight': 700, 'fontSize': 36, 'lineHeightPx': 44}}]}}}}
+
+    def serve(self, status=200):
+        import http.server
+        import threading
+        doc = self.NODE_DOC
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('X-Figma-Token')))
+                if status != 200:
+                    self.send_response(status)
+                    self.end_headers()
+                    return
+                if self.path.startswith('/v1/files/'):
+                    body = json.dumps(doc).encode()
+                elif self.path.startswith('/v1/images/'):
+                    body = json.dumps({'err': None, 'images': {
+                        '8:5484': f'http://127.0.0.1:{self.server.server_port}/img.png'}}).encode()
+                else:
+                    body = b'\x89PNG fake'
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f'http://127.0.0.1:{server.server_port}', seen
+
+    def run_fetch(self, out, base='http://127.0.0.1:1', token='test-token'):
+        env = {k: v for k, v in os.environ.items() if k != 'FIGMA_API_KEY'}
+        env['FIGMA_API_BASE'] = base
+        if token:
+            env['FIGMA_API_KEY'] = token
+        return subprocess.run([sys.executable, str(self.SCRIPT),
+                               'https://www.figma.com/design/ABC123/Name?node-id=8-5484', '--out', str(out)],
+                              capture_output=True, text=True, env=env, timeout=60)
+
+    def test_no_token_stops_with_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_fetch(Path(tmp) / 'o', token=None)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('FIGMA_API_KEY is not set', run.stderr)
+
+    def test_403_is_explained(self):
+        base, _ = self.serve(403)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_fetch(Path(tmp) / 'o', base)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn('403', run.stderr)
+            self.assertNotIn('test-token', run.stderr + run.stdout)
+
+    def test_writes_node_summary_and_png(self):
+        base, seen = self.serve()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'o'
+            run = self.run_fetch(out, base)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            summary = json.loads((out / 'summary.json').read_text())
+            self.assertEqual(summary['width'], 100)
+            self.assertEqual({c['hex'] for c in summary['colours']}, {'#ffffff', '#000000'})
+            self.assertEqual(summary['fonts'][0]['font'], 'Roboto 700 36px/44')
+            self.assertEqual(summary['texts'], ['Hello'])
+            self.assertEqual((out / 'figma-100.png').read_bytes(), b'\x89PNG fake')
+            self.assertIn('ids=8%3A5484', seen[0][0])
+            self.assertEqual(seen[0][1], 'test-token')
+            self.assertIsNone(seen[-1][1], 'the token must not be sent to the image host')
+            self.assertNotIn('test-token', ''.join(p.read_text(errors='ignore') for p in out.iterdir()))
+
+
+def has_pillow():
+    try:
+        import PIL  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+class VisualDiffTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'visual_diff.py'
+
+    @unittest.skipUnless(has_pillow(), 'needs Pillow')
+    def test_transparent_reference_is_compared_on_white_and_offset_found(self):
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Image.new('RGBA', (200, 100), (0, 0, 0, 0))
+            ImageDraw.Draw(ref).rectangle([20, 20, 80, 60], fill=(3, 151, 214, 255))
+            ref.save(Path(tmp) / 'ref.png')
+            render = Image.new('RGB', (260, 120), 'white')
+            ImageDraw.Draw(render).rectangle([50, 30, 110, 70], fill=(3, 151, 214))
+            render.save(Path(tmp) / 'render.png')
+            run = subprocess.run([sys.executable, str(self.SCRIPT), str(Path(tmp) / 'ref.png'),
+                                  str(Path(tmp) / 'render.png'), '--out', str(Path(tmp) / 'o'),
+                                  '--region', 'box=20,20,80,60'], capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            result = json.loads((Path(tmp) / 'o' / 'visual-diff.json').read_text())
+            self.assertEqual(result['offset'], [30, 10])
+            self.assertLess(result['changedPercent'], 1)
+            for name in ('diff.png', 'side-by-side.png'):
+                self.assertTrue((Path(tmp) / 'o' / name).exists())
+
+    def test_without_pillow_it_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            block = Path(tmp) / 'block' / 'PIL'
+            block.mkdir(parents=True)
+            (block / '__init__.py').write_text('raise ImportError("blocked for test")\n')
+            env = {**os.environ, 'PYTHONPATH': str(block.parent)}
+            run = subprocess.run([sys.executable, str(self.SCRIPT), 'a.png', 'b.png', '--out', tmp],
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(run.returncode, 3)
+            self.assertIn('SKIPPED', run.stdout + run.stderr)
+
+
+class TwigLintTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'twig_lint.py'
+    FAKE_DRUSH = '''#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:1] == ['list']:
+    cmds = [{"name": "cache:rebuild", "aliases": ["cr"]}]
+    if HAS_LINT:
+        cmds.append({"name": "twig-tweak:validate", "aliases": ["twig-validate"]})
+    print(json.dumps({"commands": cmds}))
+    sys.exit(0)
+if args[0] == 'twig-tweak:validate':
+    text = open(args[1]).read()
+    if '{%% if' in text and 'endif' not in text:
+        print('Unexpected end of template in "%%s".' %% args[1])
+        sys.exit(1)
+    print('The template is valid.')
+    sys.exit(0)
+sys.exit(9)
+'''
+
+    def project(self, tmp, has_lint=True):
+        root = Path(tmp)
+        (root / '.claude').mkdir()
+        (root / '.claude' / 'frontend.config.json').write_text('{}')
+        (root / 'good.html.twig').write_text('{% if a %}x{% endif %}')
+        (root / 'bad.html.twig').write_text('{% if a %}x')
+        bindir = root / 'bin'
+        bindir.mkdir()
+        drush = bindir / 'drush'
+        drush.write_text((self.FAKE_DRUSH % ()).replace('HAS_LINT', str(has_lint)))
+        drush.chmod(0o755)
+        env = {**os.environ, 'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}'}
+        env.pop('CLAUDE_PROJECT_DIR', None)
+        return root, env
+
+    def lint(self, root, env, *paths):
+        return subprocess.run([sys.executable, str(self.SCRIPT), *paths, '--json'], cwd=root, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_falls_back_to_twig_tweak_and_reports_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, env = self.project(tmp)
+            ok = self.lint(root, env, 'good.html.twig')
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertEqual(json.loads(ok.stdout)['command'], 'drush twig-tweak:validate')
+            bad = self.lint(root, env, 'good.html.twig', 'bad.html.twig')
+            self.assertEqual(bad.returncode, 1)
+            report = json.loads(bad.stdout)
+            self.assertEqual(report['status'], 'FAIL')
+            self.assertIn('Unexpected end of template', report['results'][1]['message'])
+
+    def test_skips_when_the_site_has_no_lint_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, env = self.project(tmp, has_lint=False)
+            run = self.lint(root, env, 'good.html.twig')
+            self.assertEqual(run.returncode, 3)
+            self.assertEqual(json.loads(run.stdout)['status'], 'SKIPPED')
+
+    def test_missing_path_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, env = self.project(tmp)
+            self.assertEqual(self.lint(root, env, 'nope.html.twig').returncode, 2)
 
 
 LIVE_PROJECT = os.environ.get('FE_LIVE_PROJECT')

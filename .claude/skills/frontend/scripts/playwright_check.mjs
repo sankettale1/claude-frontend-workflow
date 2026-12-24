@@ -5,6 +5,7 @@
  * Usage:
  *   node .claude/skills/frontend/scripts/playwright_check.mjs <url> <componentDir>
  *        [--widths 390,768,1440] [--chrome /path/to/chrome] [--report-dir <dir>]
+ *        [--lcp-runs 3] [--scope <css selector>]
  *
  * With three widths the screenshots are <componentDir>/screenshots/mobile.png, tablet.png
  * and desktop.png (smallest, middle, largest). Any other PNG in that folder is removed on
@@ -14,6 +15,13 @@
  * axe violations and LCP per width. LCP is measured on --lcp-runs loads (default 3); the
  * reported lcpMs is their average and lcpSamples keeps each run. The screenshot, console
  * errors and axe run use the first load only.
+ *
+ * Each axe violation lists the failing elements (targets, up to 25) and the first failure
+ * summary. With --scope (the component's root selector, e.g. .common-pledge), each violation
+ * also gets scopeNodes: how many failing elements are inside the component, and each width
+ * gets scopeFound: whether the page renders the component at all. When it is found, each
+ * width also gets componentBox (its position on the page) and, with --report-dir, a
+ * screenshot of the component alone, <dir>/component-<width>.png, for visual_diff.py.
  *
  * Needs Node 20+ and the packages in this folder: npm --prefix .claude/skills/frontend/scripts install
  * Without --chrome, Playwright uses its own browser (npx playwright install chromium).
@@ -37,16 +45,47 @@ const SCROLL_PASS = `(async () => {
 const LCP_OBSERVER = `window.__lcp = null;
   new PerformanceObserver((list) => { window.__lcp = list.getEntries().at(-1).startTime; })
     .observe({ type: 'largest-contentful-paint', buffered: true });`;
-const AXE_RUN = `(async () => {
+async function axeRun(scope) {
   const r = await window.axe.run(document, { resultTypes: ['violations'] });
-  return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.length }));
-})()`;
+  const inside = (node) => {
+    const sel = node.target[node.target.length - 1];
+    if (!scope || typeof sel !== 'string') return false;
+    try {
+      const el = document.querySelector(sel);
+      return Boolean(el && el.closest(scope));
+    } catch (e) {
+      return false;
+    }
+  };
+  const violations = r.violations.map((v) => {
+    const out = {
+      id: v.id,
+      impact: v.impact,
+      help: v.help,
+      nodes: v.nodes.length,
+      targets: v.nodes.slice(0, 25).map((n) => n.target.join(' ')),
+      summary: ((v.nodes[0] && v.nodes[0].failureSummary) || '').slice(0, 300),
+    };
+    if (scope) out.scopeNodes = v.nodes.filter(inside).length;
+    return out;
+  });
+  let scopeFound = null;
+  if (scope) {
+    try {
+      scopeFound = Boolean(document.querySelector(scope));
+    } catch (e) {
+      scopeFound = false;
+    }
+  }
+  return { violations, scopeFound };
+}
 
 function parseArgs(argv) {
-  const opts = { widths: '390,768,1440', chrome: null, reportDir: null, lcpRuns: 3 };
+  const opts = { widths: '390,768,1440', chrome: null, reportDir: null, lcpRuns: 3, scope: null };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--widths') opts.widths = argv[++i];
+    else if (argv[i] === '--scope') opts.scope = argv[++i];
     else if (argv[i] === '--chrome') opts.chrome = argv[++i];
     else if (argv[i] === '--report-dir') opts.reportDir = argv[++i];
     else if (argv[i] === '--lcp-runs') opts.lcpRuns = Math.max(1, Number(argv[++i]) || 3);
@@ -92,12 +131,12 @@ async function measureLoad(browser, url, width, ignoreHTTPSErrors, first) {
   return { ctx, page, lcp, consoleErrors, failedRequests, httpErrors };
 }
 
-async function capture(pkgs, url, widths, chrome, lcpRuns) {
+async function capture(pkgs, url, widths, chrome, lcpRuns, scope) {
   const browser = await pkgs.chromium.launch({ headless: true, ...(chrome ? { executablePath: chrome } : {}) });
   const ignoreHTTPSErrors = /\.ddev\.site$|^localhost$|^127\.0\.0\.1$/.test(new URL(url).hostname);
   const work = mkdtempSync(join(tmpdir(), 'pwcheck-'));
   const shots = [];
-  const checks = { url, date: new Date().toISOString().slice(0, 10), lcpRuns, widths: {} };
+  const checks = { url, date: new Date().toISOString().slice(0, 10), lcpRuns, scope, widths: {} };
   try {
     for (const width of widths) {
       const label = widths.length === 3 ? LABELS[widths.indexOf(width)] : `w${width}`;
@@ -111,8 +150,19 @@ async function capture(pkgs, url, widths, chrome, lcpRuns) {
           const file = join(work, `${label}.png`);
           await load.page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
           await load.page.addScriptTag({ content: pkgs.axe });
-          first.axeViolations = await load.page.evaluate(AXE_RUN);
+          const axe = await load.page.evaluate(axeRun, scope);
+          first.axeViolations = axe.violations;
+          first.scopeFound = axe.scopeFound;
           first.file = file;
+          if (scope && axe.scopeFound) {
+            first.componentBox = await load.page.evaluate((sel) => {
+              const r = document.querySelector(sel).getBoundingClientRect();
+              return { x: Math.round(r.left + window.scrollX), y: Math.round(r.top + window.scrollY),
+                width: Math.round(r.width), height: Math.round(r.height) };
+            }, scope);
+            first.componentFile = join(work, `component-${width}.png`);
+            await load.page.locator(scope).first().screenshot({ path: first.componentFile, animations: 'disabled' });
+          }
           await load.ctx.close();
         } else {
           await load.ctx.close();
@@ -124,10 +174,12 @@ async function capture(pkgs, url, widths, chrome, lcpRuns) {
         failedRequests: first.failedRequests,
         httpErrors: first.httpErrors,
         axeViolations: first.axeViolations,
+        ...(scope ? { scopeFound: first.scopeFound } : {}),
+        ...(first.componentBox ? { componentBox: first.componentBox } : {}),
         lcpMs: average(samples),
         lcpSamples: samples,
       };
-      shots.push({ label, file: first.file, width });
+      shots.push({ label, file: first.file, width, componentFile: first.componentFile });
     }
   } finally {
     await browser.close();
@@ -136,9 +188,9 @@ async function capture(pkgs, url, widths, chrome, lcpRuns) {
 }
 
 async function main() {
-  const { url, componentDir, widths: widthsArg, chrome, reportDir, lcpRuns } = parseArgs(process.argv.slice(2));
+  const { url, componentDir, widths: widthsArg, chrome, reportDir, lcpRuns, scope } = parseArgs(process.argv.slice(2));
   if (!url || !componentDir) {
-    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir] [--lcp-runs 3]');
+    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir] [--lcp-runs 3] [--scope selector]');
     return 1;
   }
   if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -151,7 +203,7 @@ async function main() {
     return 3;
   }
   const widths = widthsArg.split(',').map(Number).sort((a, b) => a - b);
-  const { shots, checks, work } = await capture(pkgs, url, widths, chrome, lcpRuns);
+  const { shots, checks, work } = await capture(pkgs, url, widths, chrome, lcpRuns, scope);
 
   const shotsDir = join(componentDir, 'screenshots');
   mkdirSync(shotsDir, { recursive: true });
@@ -162,13 +214,16 @@ async function main() {
     copyFileSync(s.file, join(shotsDir, `${s.label}.png`));
     console.log(`${join(shotsDir, `${s.label}.png`)} (${s.width}px)`);
   }
-  rmSync(work, { recursive: true, force: true });
-
   if (reportDir) {
     mkdirSync(reportDir, { recursive: true });
+    for (const s of shots.filter((x) => x.componentFile)) {
+      copyFileSync(s.componentFile, join(reportDir, `component-${s.width}.png`));
+      console.log(`${join(reportDir, `component-${s.width}.png`)} (component only)`);
+    }
     writeFileSync(join(reportDir, 'checks.json'), JSON.stringify(checks, null, 2) + '\n');
     console.log(`${join(reportDir, 'checks.json')}`);
   }
+  rmSync(work, { recursive: true, force: true });
   return 0;
 }
 

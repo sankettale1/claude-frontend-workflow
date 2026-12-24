@@ -236,10 +236,22 @@ URL. Older registry entries without a test URL still work.
 
 ### Figma builds
 
-1. Export your Figma token as `FIGMA_API_KEY` in the shell that starts Claude Code.
-2. Check that `framelink-figma-mcp` is connected (type `/mcp`).
+1. Export your Figma token as `FIGMA_API_KEY` in the shell that starts Claude Code. Never put
+   the token in a file in the project (`.mcp.json` included).
+2. Check that `framelink-figma-mcp` is connected (type `/mcp`). If it is not, or it returns 403,
+   the workflow fetches the design from the Figma API directly with the same token:
+   ```bash
+   python3 .claude/skills/frontend/scripts/figma_fetch.py "<figma-url>" --out <folder>
+   ```
+   This writes `node.json`, `summary.json` (colours, fonts, texts) and `figma-<width>.png`.
 3. Run `/frontend build <figma-url>`. You approve the plan, the spec, the changes to existing
    files, and the build, one step at a time.
+
+Visual QA measures the difference between Figma and the page with `visual_diff.py`. It compares a
+screenshot of the component alone (taken when `--scope` is given) with the Figma PNG, puts
+transparent Figma backgrounds on white, finds the alignment itself, and writes a side-by-side
+image, a diff image and the share of changed pixels. A few percent is normal when the site font
+differs from the design font.
 
 ---
 
@@ -379,8 +391,9 @@ The README is generated. Do not edit it by hand. Change the registry or run the 
 - **Test pages live in the local database.** CI cannot create them without a site (see `docs/CI-PREP.md`).
 - **LCP is measured locally**, without network throttling. It shows change, not real-user speed.
 - **Static reviewers** read the code. They miss problems that only appear in a browser; the browser checks catch those.
-- **Without Pillow**, screenshot comparison is byte-exact, so small rendering noise shows as a change.
-- **Figma builds** need a token and a connected Figma server.
+- **Without Pillow** (`python3 -m pip install Pillow`), screenshot regression is byte-exact, so small rendering noise shows as a change, and `visual_diff.py` is skipped.
+- **Figma builds** need a `FIGMA_API_KEY` whose account can open the file. The Figma server is optional: `figma_fetch.py` is the fallback.
+- **Twig syntax check** needs a Drush lint command: `twig:lint`, or `twig-tweak:validate` from the Twig Tweak module. Without one it is reported as skipped.
 - **Validation** was run step by step in a test copy of a real project. See `docs/FINAL-RELEASE-READINESS.md` for exactly what was run.
 
 ---
@@ -394,8 +407,9 @@ FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s te
 ```
 
 - Browser tests need Node 20+, the packages installed in `.claude/skills/frontend/scripts`, and Chrome at `/usr/bin/google-chrome` (or the path set in `screenshotChrome`).
-- Three tests are skipped by design: one needs Pillow, and two live Drupal tests run only when you
-  give them a project and a page: `FE_LIVE_PROJECT=<project> FE_LIVE_PAGE=<url>`.
+- Three live Drupal tests are skipped unless you give them a project and a page:
+  `FE_LIVE_PROJECT=<project> FE_LIVE_PAGE=<url>`. Tests that need Pillow, Node 20+ or Chrome are
+  skipped, with the reason, when those are missing.
 
 Documents:
 

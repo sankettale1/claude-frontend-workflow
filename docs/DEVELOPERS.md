@@ -28,12 +28,21 @@ project directly. The installed copy lives in the project under `.claude/`.
 3. **Test page.** `test_node.py` creates or reuses a published node that renders the component
    (section 5).
 4. **Browser checks.** `playwright_check.mjs` takes screenshots at 390, 768 and 1440 px, runs
-   axe, collects console and HTTP errors, and measures LCP (three loads per width).
+   axe, collects console and HTTP errors, and measures LCP (three loads per width). Each axe
+   violation keeps its failing elements (`targets`). With `--scope <component root selector>`
+   each violation also gets `scopeNodes` (failures inside the component), each width gets
+   `scopeFound` and `componentBox`, and the report folder gets `component-<width>.png`.
    `interactions.mjs` tests tabs, carousels and accordions at the same widths.
    Results go to `checks.json` and `interactions.json`.
 5. **Known issues.** `known_issues.py` marks each accessibility problem as new, known or grew.
 6. **Summary.** `run_summary.py` writes `summary.md`: one status and one category per check.
-   A FAIL is never shown as KNOWN.
+   A FAIL is never shown as KNOWN. With a scope, only failures inside the component FAIL;
+   failures elsewhere on the page are WARN ("outside component"), and a component missing from
+   the page is a FAIL.
+
+Figma steps use the Framelink MCP when it works, and `figma_fetch.py` (Figma REST API,
+`FIGMA_API_KEY`) when it is not connected or returns 403. Visual QA measures each pair with
+`visual_diff.py`. Reviews run `twig_lint.py` on changed templates.
 7. **Documentation.** `component_doc.py` writes the component README and screenshots.
    `regression.py` compares screenshots with the accepted baseline.
 
@@ -50,7 +59,10 @@ Reports go to `<reportsDir>/<component>-<date>/`. Component docs go to `<compone
 | `test_node.py` | Creates or reuses test pages (calls drush) | Type, `--set`, config | JSON or table |
 | `test_node.php` | Creates or reconciles the test node | `$cfg` (base64 JSON) | JSON on stdout |
 | `paragraph_fill.php` | Fills empty fields on a test paragraph | `$fillcfg` (base64 JSON) | Text lines |
-| `playwright_check.mjs` | Screenshots, axe, errors, LCP | URL, component dir, `--report-dir` | `checks.json`, PNGs |
+| `playwright_check.mjs` | Screenshots, axe (with failing elements), errors, LCP | URL, component dir, `--report-dir`, `--scope` | `checks.json`, PNGs, `component-<width>.png` |
+| `figma_fetch.py` | Figma node and PNG from the REST API (MCP fallback) | Figma URL, `FIGMA_API_KEY`, `--out` | `node.json`, `summary.json`, `figma-<width>.png`; exit 2 no token, 1 API error |
+| `visual_diff.py` | Measured Figma vs render comparison (needs Pillow) | Reference PNG, render PNG, `--region` | `visual-diff.json`, `diff.png`, `side-by-side.png`; exit 3 without Pillow |
+| `twig_lint.py` | Twig syntax check with the site's Drush command | Template paths | PASS/FAIL/SKIPPED; exit 0, 1, 2 bad path, 3 no command |
 | `interactions.mjs` | Interaction checks at each width | URL, `--widths`, `--report-dir` | `interactions.json` |
 | `known_issues.py` | Loads and classifies known accessibility issues | Known-issues file, axe JSON | Status per issue |
 | `regression.py` | Screenshot comparison with baseline | Component docs folder | `regression.json` |
@@ -155,7 +167,10 @@ FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s te
   Chrome at `/usr/bin/google-chrome` (or the path in `FE_CHROME` if your test uses it).
 - Live Drupal tests run only with `FE_LIVE_PROJECT=<project>` and `FE_LIVE_PAGE=<url>`. They
   use a real site and create one test node if needed. Without these variables they are skipped.
-- Pillow is optional. Image-diff tests are skipped when it is missing.
+- Pillow is optional. Tests that need it are skipped when it is missing. The no-Pillow paths are
+  tested by blocking the import, so they run on every machine.
+- `figma_fetch.py` is tested against a local fake API (`FIGMA_API_BASE`), and `twig_lint.py`
+  against a fake `drush` on `PATH`; neither needs network or a site.
 - Do not weaken a test to make it pass. If a behaviour changes on purpose, update the test and say
   why in the commit message.
 
@@ -205,8 +220,10 @@ Code style for scripts:
 
 - `--component` works only when the component name is also a paragraph type. Use the explicit
   form for view modes (section 5).
-- Figma Build, Compare and Fix need a token that can read the file. A 403 means the account
-  cannot see it.
+- Figma Build, Compare and Fix need a token that can read the file. A 403 from the API means the
+  token is invalid or its account cannot see the file. A 403 from the MCP alone usually means an
+  old key in `.mcp.json`; `figma_fetch.py` then works with `FIGMA_API_KEY`.
+- The Twig syntax check depends on the site having `twig:lint` or Twig Tweak.
 - LCP is measured without throttling, so it shows change, not real-user speed.
 - Only one Drupal project has been run end to end. Other layouts are covered by detection tests
   only.

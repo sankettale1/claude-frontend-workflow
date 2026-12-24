@@ -1,15 +1,16 @@
 # Release readiness: AI frontend workflow
 
 **Written for:** the developer who approves this workflow and the QED42 frontend team.
-**Date:** 2026-12-24. **Repository:** `sankettale1/claude-frontend-workflow`, branch `main`, commit `0d4d702`.
+**Date:** 2026-12-24. **Repository:** `sankettale1/claude-frontend-workflow`, branch `main`, commits `0d4d702` to `f327569`, plus the gap fixes in section 3b.
 
 ## Answer
 
 **Ready for internal use on Drupal legacy themes with the limits below. Not yet ready to roll
 out as a standard.** The workflow is tested and installs cleanly on a fresh copy and on an
-existing install. The Global.Upstream copy was updated (`--force`) and passes verify. Figma Build and
-Fix have not been run; Figma Compare was run visually on one component. Figma access needs the account
-to see the design file: a 403 blocks all Figma steps.
+existing install. The Global.Upstream copy was updated (`--force`) and passes verify. Figma Build
+was run end to end in a scratch copy of the project (Common Pledge), with measured visual QA. Figma
+Fix has not been run on the live project. The Figma MCP is no longer required: when it returns 403,
+the API fallback (`figma_fetch.py`) fetches the design with `FIGMA_API_KEY`.
 
 ## 1. Test results
 
@@ -21,17 +22,18 @@ FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s te
 
 | Result | Count |
 |---|---|
-| Passed | 71 |
+| Passed | 84 |
 | Failed | 0 |
-| Skipped | 1 |
-| Total | 72 |
+| Skipped | 0 |
+| Total | 84 |
 
-Skipped by design: the image-diff test needs Pillow, which is not installed on this machine. The
-regression check then falls back to byte comparison.
+Run with `FE_LIVE_PROJECT=/home/kushal/Global.Upstream` and `FE_LIVE_PAGE` set to a test page, Node
+22.9.0, Chrome and Pillow 7.0.0. Without the two live variables, the three live Drupal tests are
+skipped (81 pass).
 
-With `FE_LIVE_PROJECT=/home/kushal/Global.Upstream` and `FE_LIVE_PAGE` set to a test page, the
-live Drupal tests pass (dry run writes nothing; a repeat run reuses the node; an unknown paragraph
-type is refused).
+Correction: an earlier version of this report said Pillow was not installed. It is (system
+package, 7.0.0). The skipped test was the no-Pillow fallback, which now runs everywhere by blocking
+the import.
 
 Syntax checks: `node --check` on the `.mjs` files, `php -l` on the PHP files, `py_compile` on all
 Python files. No Python linter is installed, so style was not linted.
@@ -56,18 +58,10 @@ Commands:
 ./install.sh /path/to/project --verify      # check the install (read-only)
 ```
 
-Live project status (read-only check, nothing changed):
-
-| Check | Result |
-|---|---|
-| Installed scripts | **FAIL**: the project has an older copy. Missing `test_node.py`, `interactions.mjs`, `playwright_check.mjs`, `known_issues.py`, `verify_install.py` and others |
-| Reviewer agents, hooks, config, theme, `localUrl`, registry | PASS (registry: 12 components, none with a test URL yet) |
-| Node.js | WARN: 16.18.1 on the default path. Set `screenshotNode` to a Node 20+ binary |
-| Playwright packages | WARN: not installed in the project |
-| Chrome, DDEV | PASS |
-
-Fixing the FAIL means running `./install.sh /home/kushal/Global.Upstream --force` in the project.
-That changes the project's workflow folder, so it needs your approval. It has not been done.
+Live project status: Global.Upstream was updated with `install.sh --force` (approved) after
+commit `f327569`, and `--verify` passed. Its config and registry were unchanged by the update. The
+gap fixes in section 3b are not installed there yet; run `install.sh --force` again after they are
+committed.
 
 ## 3. What changed in this round
 
@@ -100,6 +94,18 @@ That changes the project's workflow folder, so it needs your approval. It has no
 - **Docs.** New developer guide (`docs/DEVELOPERS.md`). README and `SKILL.md` now explain the
   view-mode case.
 
+## 3b. Gap fixes (found by the Common Pledge Figma build)
+
+| Gap | Fix | Tested by |
+|---|---|---|
+| Figma MCP returns 403 (old key in `.mcp.json`), which blocked every Figma step | New `figma_fetch.py`: fetches the node, a summary (colours, fonts, texts) and the PNG from the Figma REST API, token from `FIGMA_API_KEY` only. Clear messages for 401, 403, 404 and 429. `SKILL.md`, `figma-build.md` and `fe-visual-qa` use it when the MCP fails | Fake local API (no token, 403, success; the token is never sent to the image host or written to a file). Live run on the Common Pledge node: 1264x770 PNG, 4 colours, 11 texts |
+| `checks.json` kept only axe counts, so a failure could not be located, and page-wide problems (header, breadcrumb) failed the component | `playwright_check.mjs` keeps up to 25 failing selectors and a failure summary per rule. New `--scope <selector>`: failures inside the component (`scopeNodes`), `scopeFound`, `componentBox`, and `component-<width>.png`. `run_summary.py` fails only on problems inside the component, shows others as WARN "outside component", and fails when the component is not on the page | Browser test on a fixture page; three summary tests. Live run on the scratch page: component 0 violations; breadcrumb and Donate contrast reported as WARN outside the component |
+| A Figma PNG with a transparent background read as 97% different | New `visual_diff.py`: puts both images on white, finds the alignment, writes `visual-diff.json` (overall and per region), `diff.png` and `side-by-side.png`. Exit 3 without Pillow | RGBA fixture with a known offset; no-Pillow test. Live: Common Pledge at 1440 gives offset 80,0 and 5.34% changed, the same as the manual measurement |
+| `drush twig:lint` does not exist on this site | New `twig_lint.py`: asks Drush which command exists and uses `twig:lint`, else `twig-tweak:validate`. No command gives SKIPPED (exit 3), never a pass | Fake `drush` on `PATH` (valid, syntax error, no command, bad path). Live on the scratch site: valid templates pass, a broken one fails with the Twig error |
+
+The three new scripts and `run_summary.py` are in `REQUIRED_SCRIPTS`, so `--verify` reports them
+when missing.
+
 ## 4. Backward compatibility
 
 | Situation | Behaviour |
@@ -128,27 +134,30 @@ correctly reports them; its own pass does not depend on them.
 
 | # | Blocker | Owner / next step |
 |---|---|---|
-| 1 | Figma Build not run end to end | Needs approval to change theme files (or a scratch copy) |
-| 2 | Figma Fix not run; compare found colour and icon differences on `colour-illustration-cards` | Needs approval to change the component |
-| 3 | Figma token rotation: the token was pasted into chat; the MCP config still has the old key | Rotate in Figma; point `.mcp.json` at `FIGMA_API_KEY` |
-| 4 | Project copy predates the `test_node` fixes | Re-run `install.sh --force` after the fixes are committed |
-| 5 | Broken test node 672391 (`[FE workflow test] colour_illustration_cards`) still in the database | Owner to delete or unpublish; not deleted by the workflow |
+| 1 | Figma Fix not run on the live project; compare found colour differences on `colour-illustration-cards` (they come from taxonomy colour values, not the theme) | Needs approval to change the component or the content |
+| 2 | Figma token rotation: the token was pasted into chat; the MCP config still has the old key | Rotate in Figma; point `.mcp.json` at `FIGMA_API_KEY` |
+| 3 | Project copy predates the gap fixes (section 3b) | Re-run `install.sh --force` after they are committed |
+| 4 | Broken test node 672391 (`[FE workflow test] colour_illustration_cards`) still in the database | Owner to delete or unpublish; not deleted by the workflow |
+| 5 | Common Pledge build exists only in a scratch copy, as a patch | Owner decides whether to apply it to the project |
 
 ## 7. Limitations (not blockers)
 
 - Interaction checks cover three components: timeline, carousel, accordion.
 - LCP is measured locally, without throttling. It shows change, not real-user speed.
-- Byte-exact screenshot comparison without Pillow shows rendering noise as change.
+- Without Pillow, screenshot regression is byte-exact and `visual_diff.py` is skipped.
+- The Twig syntax check needs `twig:lint` or Twig Tweak on the site.
 - Test pages live in the local database; CI cannot create them without a running site.
 - Only one Drupal project has been tested.
 
 ## 8. Files changed
 
-Workflow repository (commits `0d4d702`, then the fixes in section 3a):
+Workflow repository (commits `0d4d702` to `f327569`, then the gap fixes in section 3b, not yet committed):
 
 - `install.sh`, `README.md`, `.claude/skills/frontend/SKILL.md`
 - `.claude/skills/frontend/scripts/verify_install.py` (new), `run_summary.py` (new)
 - `.claude/skills/frontend/scripts/test_node.py`, `test_node.php`, `paragraph_fill.php`, `detect_project.py`
+- `.claude/skills/frontend/scripts/figma_fetch.py`, `visual_diff.py`, `twig_lint.py` (new), `playwright_check.mjs`, `run_summary.py`, `verify_install.py`
+- `.claude/skills/frontend/references/figma-build.md`, `.claude/agents/fe-visual-qa.md`
 - `tests/test_workflow.py`
 - `docs/DEVELOPERS.md` (new), `docs/FINAL-RELEASE-READINESS.md` (this report)
 

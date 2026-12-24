@@ -13,7 +13,7 @@ Read first (skip any that are missing):
 - Parse the URL: `fileKey` from `/design/<key>/` or `/file/<key>/`, and `nodeId` from `node-id=12-345` → `12:345`.
 - `mcp__framelink-figma-mcp__get_figma_data` (fileKey, nodeId). If the frame has mobile/tablet/desktop siblings, fetch them as well.
 - `mcp__framelink-figma-mcp__download_figma_images` (PNG, scale 2) for each breakpoint frame into `<componentDocs>/<name>/.figma/figma-<width>.png` (hidden reference folder, not shown in the docs) (`componentDocs` defaults to `<theme>/docs/components`; the doc generator writes the README next to it). Also export the real image and SVG assets the design needs (icons → SVG).
-- If the MCP isn't connected, stop and tell the user to check `.mcp.json` / `/mcp`.
+- If the MCP isn't connected, or returns 403 (usually an old key in `.mcp.json`), fetch the node from the Figma REST API instead: `python3 .claude/skills/frontend/scripts/figma_fetch.py "<figma-url>" --out <componentDocs>/<name>/.figma` (add `--scale 2` for a sharper PNG). It reads the token from the `FIGMA_API_KEY` environment variable only and writes `node.json` (the full node), `summary.json` (colours, fonts and texts, for the token map) and `figma-<width>.png`. Run it once per breakpoint frame. Exit 2 means no token: ask the user to export `FIGMA_API_KEY` in their shell (never in a file). Exit 1 prints the reason (401/403/404/429). Stop only if both the MCP and the API fail.
 
 ## 2. Analyse → intermediate representation
 
@@ -73,7 +73,7 @@ Before editing `<theme>.libraries.yml`, `<theme>.theme`, or any existing templat
 
 ## 8. Visual QA
 
-Ask the user for a page URL that renders the component (or a node to add it to). Launch the `fe-visual-qa` subagent with the url, selector, Figma PNGs (`<componentDocs>/<name>/.figma/figma-*.png`) and the component folder `<componentDocs>/<name>`. It writes the three final screenshots into `screenshots/`, the same ones the docs show. Show the verdict per width. Fix major mismatches in the **source** (SCSS/Twig), rebuild, and re-run (max 2 rounds).
+Ask the user for a page URL that renders the component (or a node to add it to). Launch the `fe-visual-qa` subagent with the url, selector, Figma PNGs (`<componentDocs>/<name>/.figma/figma-*.png`) and the component folder `<componentDocs>/<name>`. It writes the three final screenshots into `screenshots/`, the same ones the docs show, and measures each Figma frame against a screenshot of the component alone with `visual_diff.py` (transparent Figma exports are put on white first, so they don't read as 100% different). Show the verdict, the changed share and the side-by-side image per width. A few percent of changed pixels is normal when the font differs from the design (for example Roboto for Inter); say so rather than calling it a pass or a fail. Fix major mismatches in the **source** (SCSS/Twig), rebuild, and re-run (max 2 rounds).
 
 ### Gate 5 (`AskUserQuestion`)
 Accept / fix the remaining minor items / stop.
