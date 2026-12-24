@@ -3,7 +3,8 @@
 
 Output (per project, configurable with "componentDocs" in frontend.config.json):
   <componentDocs>/<component>/README.md          the single file people read
-  <componentDocs>/<component>/screenshots/        captures and regression.json
+  <componentDocs>/<component>/screenshots/        mobile.png, tablet.png, desktop.png (final only)
+  <componentDocs>/<component>/.baseline/          accepted screenshots and regression.json (hidden)
 
 Default <componentDocs> is <theme.path>/docs/components, or docs/components when no theme
 is configured. The README is regenerated from the registry, the latest review report and
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_common import load_config, project_root  # noqa: E402
 from component_registry import load as load_registry, slug  # noqa: E402
 
-WIDTH = re.compile(r'-(\d+)\.png$')
+SHOT_ORDER = ['mobile', 'tablet', 'desktop']
 
 
 def docs_root(root, cfg):
@@ -71,15 +72,34 @@ def fmt_counts(c):
 
 
 def screenshot_section(shots_dir, regression):
+    pngs = sorted(shots_dir.glob('*.png'), key=lambda p: SHOT_ORDER.index(p.stem) if p.stem in SHOT_ORDER else 9)
     rows = []
-    for png in sorted(shots_dir.glob('current-*.png')):
-        w = WIDTH.search(png.name)
-        label = f"{w.group(1)}px" if w else png.name
+    for png in pngs:
         state = (regression or {}).get(png.name, {}).get('result', 'no baseline')
-        rows.append(f"| {label} | ![{label}](screenshots/{png.name}) | {state} |")
+        rows.append(f"| {png.stem} | ![{png.stem}](screenshots/{png.name}) | {state} |")
     if not rows:
         return ['_No screenshots yet. Run `/frontend <component> --url <page>` on a page that renders it._']
-    return ['| Width | Screenshot | vs baseline |', '|---|---|---|', *rows]
+    return ['| View | Screenshot | vs baseline |', '|---|---|---|', *rows]
+
+
+def checks_summary(report_path):
+    if not report_path:
+        return []
+    checks = Path(report_path).parent / 'checks.json'
+    if not checks.exists():
+        return []
+    data = json.loads(checks.read_text())
+    lines = ['', f"**Runtime checks** (Playwright, {data.get('date', '?')}):"]
+    for label, w in data.get('widths', {}).items():
+        axe = w.get('axeViolations', [])
+        serious = [a['id'] for a in axe if a.get('impact') in ('serious', 'critical')]
+        line = f"- {label} ({w.get('width')}px): {len(w.get('consoleErrors', []))} console error(s), {len(axe)} axe violation(s)"
+        if serious:
+            line += f", serious: {', '.join(serious)}"
+        if w.get('lcpMs'):
+            line += f", LCP {w['lcpMs']} ms"
+        lines.append(line)
+    return lines
 
 
 def build(root, cfg, name, report_path=None):
@@ -92,7 +112,7 @@ def build(root, cfg, name, report_path=None):
     shots = folder / 'screenshots'
     shots.mkdir(parents=True, exist_ok=True)
     regression = None
-    reg_file = shots / 'regression.json'
+    reg_file = folder / '.baseline' / 'regression.json'
     if reg_file.exists():
         regression = json.loads(reg_file.read_text())
 
@@ -161,6 +181,7 @@ def build(root, cfg, name, report_path=None):
         '## Screenshots',
         '',
         *screenshot_section(shots, regression),
+        *checks_summary(report_path),
         '',
         '## Review results',
         '',

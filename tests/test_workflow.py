@@ -176,41 +176,89 @@ class DocTests(unittest.TestCase):
 class RegressionTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.shots = Path(self._tmp.name)
+        self.shots = Path(self._tmp.name) / 'screenshots'
+        self.shots.mkdir()
+        self.base = Path(self._tmp.name) / '.baseline'
 
     def tearDown(self):
         self._tmp.cleanup()
 
     def test_first_capture_becomes_baseline(self):
-        (self.shots / 'current-390.png').write_bytes(b'AAAA')
-        res = regression.compare(self.shots, 0.1)
-        self.assertEqual(res['current-390.png']['result'], 'baseline created')
-        self.assertTrue((self.shots / 'baseline-390.png').exists())
+        (self.shots / 'desktop.png').write_bytes(b'AAAA')
+        res = regression.compare(self.shots, self.base, 0.1)
+        self.assertEqual(res['desktop.png']['result'], 'baseline created')
+        self.assertTrue((self.base / 'desktop.png').exists())
 
     def test_identical_bytes_are_same_without_pillow(self):
-        (self.shots / 'baseline-390.png').write_bytes(b'AAAA')
-        (self.shots / 'current-390.png').write_bytes(b'AAAA')
+        self.base.mkdir()
+        (self.base / 'desktop.png').write_bytes(b'AAAA')
+        (self.shots / 'desktop.png').write_bytes(b'AAAA')
         if HAVE_PIL:
             self.skipTest('byte fallback only runs without Pillow')
-        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'same')
+        self.assertEqual(regression.compare(self.shots, self.base, 0.1)['desktop.png']['result'], 'same')
 
     @unittest.skipUnless(HAVE_PIL, 'needs Pillow')
     def test_pixel_diff_flags_a_real_change(self):
         from PIL import Image, ImageDraw
+        self.base.mkdir()
         base = Image.new('RGB', (400, 300), (255, 255, 255))
         ImageDraw.Draw(base).rectangle((20, 20, 200, 120), fill=(0, 0, 255))
-        base.save(self.shots / 'baseline-390.png')
+        base.save(self.base / 'desktop.png')
         changed = base.copy()
         ImageDraw.Draw(changed).rectangle((220, 150, 380, 280), fill=(255, 0, 0))
-        changed.save(self.shots / 'current-390.png')
-        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'changed')
+        changed.save(self.shots / 'desktop.png')
+        self.assertEqual(regression.compare(self.shots, self.base, 0.1)['desktop.png']['result'], 'changed')
 
     @unittest.skipUnless(HAVE_PIL, 'needs Pillow')
     def test_pixel_diff_ignores_identical_images(self):
         from PIL import Image
-        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.shots / 'baseline-390.png')
-        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.shots / 'current-390.png')
-        self.assertEqual(regression.compare(self.shots, 0.1)['current-390.png']['result'], 'same')
+        self.base.mkdir()
+        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.base / 'desktop.png')
+        Image.new('RGB', (50, 50), (1, 2, 3)).save(self.shots / 'desktop.png')
+        self.assertEqual(regression.compare(self.shots, self.base, 0.1)['desktop.png']['result'], 'same')
+
+
+PLAYWRIGHT_CHECK = SCRIPTS / 'playwright_check.mjs'
+CHROME = os.environ.get('FE_CHROME', '/usr/bin/google-chrome')
+NODE = os.environ.get('FE_NODE', 'node')
+
+
+def node_major(binary=NODE):
+    try:
+        out = subprocess.run([binary, '-p', 'process.versions.node'], capture_output=True, text=True, timeout=20)
+        return int(out.stdout.strip().split('.')[0]) if out.returncode == 0 else 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+class PlaywrightCheckTests(unittest.TestCase):
+    def test_refuses_to_run_without_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lone = Path(tmp) / 'playwright_check.mjs'
+            lone.write_text(PLAYWRIGHT_CHECK.read_text())
+            result = subprocess.run([NODE, str(lone), 'http://localhost:1/', str(Path(tmp) / 'out')],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+    @unittest.skipUnless(node_major() >= 20 and (SCRIPTS / 'node_modules' / 'playwright-core').is_dir()
+                         and Path(CHROME).exists(),
+                         'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_keeps_only_three_final_screenshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'page.html'
+            page.write_text('<!doctype html><title>t</title><h1>Hello</h1><div style="height:2000px"></div>')
+            comp = Path(tmp) / 'comp'
+            (comp / 'screenshots').mkdir(parents=True)
+            (comp / 'screenshots' / 'current-390.png').write_bytes(b'old')
+            run = subprocess.run([NODE, str(PLAYWRIGHT_CHECK), page.as_uri(), str(comp),
+                                  '--widths', '390,768,1440', '--chrome', CHROME,
+                                  '--report-dir', str(Path(tmp) / 'report')],
+                                 capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            names = sorted(p.name for p in (comp / 'screenshots').iterdir())
+            self.assertEqual(names, ['desktop.png', 'mobile.png', 'tablet.png'])
+            checks = json.loads((Path(tmp) / 'report' / 'checks.json').read_text())
+            self.assertEqual(sorted(checks['widths']), ['desktop', 'mobile', 'tablet'])
 
 
 class InstallerTests(unittest.TestCase):
@@ -306,7 +354,7 @@ class EndToEndTests(unittest.TestCase):
 
             shots = theme / 'docs' / 'components' / 'pricing-card' / 'screenshots'
             shots.mkdir(parents=True)
-            (shots / 'current-390.png').write_bytes(b'AAAA')
+            (shots / 'desktop.png').write_bytes(b'AAAA')
             first = run('regression.py', 'pricing-card')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
 

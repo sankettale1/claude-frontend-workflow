@@ -42,7 +42,7 @@ copy() { # copy <src> <dst>: skip existing unless --force
     if [[ $verb == added ]]; then echo "  would add      $label"; else echo "  would update   $label"; fi
     return
   fi
-  if [[ -d "$src" ]]; then mkdir -p "$dst" && cp -R "$src/." "$dst/"; else cp "$src" "$dst"; fi
+  if [[ -d "$src" ]]; then mkdir -p "$dst" && (cd "$src" && tar --exclude=node_modules -cf - .) | (cd "$dst" && tar -xf -); else cp "$src" "$dst"; fi
   echo "  $verb  $label"
 }
 
@@ -128,4 +128,5 @@ if [[ $dry == 1 ]]; then
   echo "Dry run finished. Nothing was written. Run without --dry-run to install."
 else
   echo "Done. Next: review .claude/frontend.config.json, then restart Claude Code in $target."
+  echo "Screenshots need Playwright (Node 20+): npm --prefix $target/.claude/skills/frontend/scripts install"
 fi

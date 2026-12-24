@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Compare a component's current screenshots with its stored baseline.
+"""Compare a component's final screenshots with its accepted baseline.
 
-Screenshots live in <componentDocs>/<component>/screenshots/:
-  baseline-<width>.png   accepted state (created on first capture, or with --accept)
-  current-<width>.png    latest capture (written by capture.mjs)
-  regression.json        result per file, read by component_doc.py
+Screenshots (written by playwright_check.mjs) live in <componentDocs>/<component>/screenshots/:
+  mobile.png, tablet.png, desktop.png   the final captures, replaced on every run
+Baseline and results live in <componentDocs>/<component>/.baseline/ (hidden from the docs):
+  <same names>.png    accepted state (created on first capture, or with --accept)
+  regression.json     result per file, read by component_doc.py
 
 Comparison uses Pillow when it is installed (ignores anti-aliasing noise up to
 --tolerance of changed pixels). Without Pillow it falls back to an exact byte
@@ -12,7 +13,7 @@ comparison and says so in the result.
 
 Usage:
   regression.py <name>                 compare, write regression.json
-  regression.py <name> --accept        make the current captures the new baseline
+  regression.py <name> --accept        make the current screenshots the new baseline
   regression.py <name> --tolerance 0.2 allowed % of changed pixels (default 0.1)
 """
 import argparse
@@ -41,10 +42,11 @@ def pixel_diff_percent(a, b):
     return 100.0 * changed / (ia.size[0] * ia.size[1])
 
 
-def compare(shots, tolerance):
+def compare(shots, baseline, tolerance):
     results = {}
-    for cur in sorted(shots.glob('current-*.png')):
-        base = shots / cur.name.replace('current-', 'baseline-')
+    baseline.mkdir(parents=True, exist_ok=True)
+    for cur in sorted(shots.glob('*.png')):
+        base = baseline / cur.name
         if not base.exists():
             shutil.copyfile(cur, base)
             results[cur.name] = {'result': 'baseline created'}
@@ -68,19 +70,21 @@ def main():
 
     root = project_root()
     cfg = load_config(root)
-    shots = docs_root(root, cfg) / slug(args.name) / 'screenshots'
-    if not shots.is_dir() or not any(shots.glob('current-*.png')):
-        print(f'regression: no current captures in {shots.relative_to(root)}; capture the page first')
+    folder = docs_root(root, cfg) / slug(args.name)
+    shots, baseline = folder / 'screenshots', folder / '.baseline'
+    if not shots.is_dir() or not any(shots.glob('*.png')):
+        print(f'regression: no screenshots in {shots.relative_to(root)}; capture the page first')
         return 1
 
     if args.accept:
-        for cur in shots.glob('current-*.png'):
-            shutil.copyfile(cur, shots / cur.name.replace('current-', 'baseline-'))
-        print(f'regression: accepted current captures as the baseline ({shots.relative_to(root)})')
+        baseline.mkdir(parents=True, exist_ok=True)
+        for cur in shots.glob('*.png'):
+            shutil.copyfile(cur, baseline / cur.name)
+        print(f'regression: accepted the current screenshots as the baseline ({baseline.relative_to(root)})')
         return 0
 
-    results = compare(shots, args.tolerance)
-    (shots / 'regression.json').write_text(json.dumps(results, indent=2) + '\n')
+    results = compare(shots, baseline, args.tolerance)
+    (baseline / 'regression.json').write_text(json.dumps(results, indent=2) + '\n')
     for name, r in results.items():
         extra = f" ({r['changedPercent']}% changed)" if 'changedPercent' in r else ''
         print(f"  {name:24} {r['result']}{extra}")

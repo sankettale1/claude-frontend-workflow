@@ -66,7 +66,7 @@ Hooks, always on:  SessionStart (project rules) · PreToolUse (guards) · PostTo
 | **Python 3.8+** | The hooks and scripts (standard library only, nothing to `pip install`) | `python3 --version` |
 | **git** | Finding changed lines and files | `git --version` |
 | A project that is a **git repository** | "Only new issues" scanning compares with git | `git status` |
-| *Optional:* **Node 22+** and **Google Chrome** | Screenshots for visual QA against Figma | `node --version`, `google-chrome --version` |
+| *Optional:* **Node 20+** and **Google Chrome** | Screenshots and runtime checks (Playwright) | `node --version`, `google-chrome --version` |
 | *Optional:* **Figma personal access token** | Building from or comparing with Figma | see [step 4](#4-connect-figma-optional) |
 | *Optional:* **DDEV** (or any local URL) | Visual QA and Lighthouse on a running page | `ddev describe` |
 | *Optional:* `notify-send` (Linux) | Desktop notifications | `which notify-send` |
@@ -109,6 +109,7 @@ This copies the files into `your-project/.claude/`:
   ```
 - Existing files are **never overwritten**. Use `./install.sh /path --force` to update to a newer version (your `frontend.config.json` is still kept).
 - To see what would happen without writing anything, run `./install.sh /path --dry-run`. It prints the detected stack, theme and build settings, and warns if no custom theme was found (it then asks you to name the theme folder instead of guessing).
+- Screenshots and runtime checks use Playwright. After installing, run `npm --prefix <project>/.claude/skills/frontend/scripts install` (Node 20+).
 - If `.claude/settings.json` already exists, the hooks are **merged** into it, and a backup is saved as `settings.json.bak`.
 
 **Manual install (instead of the script):** copy the `.claude/` folder of this repo into your project, then run `python3 .claude/skills/frontend/scripts/detect_project.py --write` from the project root (or copy `frontend.config.example.json` to `frontend.config.json` and edit it). If you already have a `.claude/settings.json`, copy the `"hooks"` block into it by hand.
@@ -139,7 +140,7 @@ Every field:
 | `localUrl` | Your local site | `"https://myproject.ddev.site"` |
 | `build.command` / `build.cwd` | How to compile SCSS/JS, and from which folder | `"npm run build"`, `"themes/custom/mytheme"` |
 | `build.node` | Node `bin` folder for the build (the old gulp setup often needs Node 16) | `"~/.nvm/versions/node/v16.18.1/bin"` |
-| `screenshotNode` | Node 22+ binary used for screenshots (visual QA) | `"~/.nvm/versions/node/v22.9.0/bin/node"` |
+| `screenshotNode` | Node 20+ binary used for Playwright screenshots and checks | `"~/.nvm/versions/node/v22.9.0/bin/node"` |
 | `cacheClear` | Cache-clear command | `"ddev drush cr"` |
 | `protectedPaths` | Folders Claude may **never edit** | `core/`, `vendor/`, `modules/contrib/` … |
 | `askPaths` | Files Claude must **ask before editing** | `settings.php`, `package.json` … |
@@ -147,7 +148,7 @@ Every field:
 | `reviewRoots` | Folders that count as "your frontend code" for `review --changed` | `["themes/custom/mytheme/", "modules/custom/"]` |
 | `reviewGate` | `"block"`: Claude must fix new errors before finishing (once per problem set). `"warn"`: only show a summary. | `"block"` |
 | `reportsDir` | Where review reports are written (one folder per component and date, see section 9) | `"themes/custom/mytheme/docs/frontend-reviews"` |
-| `componentDocs` | Where each component's folder (README + `screenshots/`) is written. Optional; defaults to `<theme>/docs/components`. | `"themes/custom/mytheme/docs/components"` |
+| `componentDocs` | Where each component's folder (README + `screenshots/` with the three final images) is written. Optional; defaults to `<theme>/docs/components`. | `"themes/custom/mytheme/docs/components"` |
 | `screenshotWidths` | Widths for page captures, in px. Optional. | `[390, 768, 1440]` |
 | `screenshotChrome` | Chrome/Chromium binary for captures. Optional. | `"/usr/bin/google-chrome"` |
 
@@ -244,8 +245,8 @@ The accessibility, performance and standards reviews **always run**. Figma steps
 Every run also keeps the project's records up to date:
 
 1. **Registry** (`.claude/frontend-registry.json`, per project): which component is built from which Figma node, its files and variants. A repeat request updates the component instead of duplicating it.
-2. **Screenshots** (when you give a `--url`): captured at `screenshotWidths` into the component's folder.
-3. **Regression**: each new capture is compared with its baseline. The first capture becomes the baseline; a changed screenshot asks you to accept it or fix it. With Pillow installed the comparison ignores anti-aliasing noise; without it, it's an exact byte compare.
+2. **Screenshots** (when you give a `--url`): Playwright captures the page at `screenshotWidths` and keeps exactly three final images in the component's `screenshots/` folder: `mobile.png`, `tablet.png`, `desktop.png`. Each run replaces them; older PNGs in that folder are removed. The same run records console errors, failed requests, axe accessibility violations and LCP in `checks.json` next to the review report.
+3. **Regression**: the three final images are compared with the hidden `.baseline/` folder. The first capture becomes the baseline; a changed screenshot asks you to accept it or fix it. With Pillow installed the comparison ignores anti-aliasing noise; without it, it's an exact byte compare.
 4. **Component doc**: one folder per component, `<componentDocs>/<component>/README.md` (default `<theme>/docs/components`, set `componentDocs` in the config to change it). It holds the stakeholder summary, the Figma node, files, usage, screenshots with regression status, review results and change history. It is regenerated, never edited by hand.
 5. **Handoff**: the last message is a short block you can paste to a manager or client.
 
@@ -367,7 +368,7 @@ Each component's README (section 6, "Every run also keeps the project's records 
 | The scan reports nothing on an old file | By design it reports only **lines changed** vs. git. Use `fe_scan.py --all-lines <file>`, or `--base auto` for the whole branch |
 | `component_files.py` finds too many or too few files | Use a more specific name or a folder path; you can name several things: `/frontend hero-banner "hero video parallax"` |
 | Figma tools are missing | `/mcp` must show `framelink-figma-mcp` connected; check `FIGMA_API_KEY` is exported in the shell that starts Claude Code |
-| Screenshots fail | `screenshotNode` must be Node 22+, Chrome must be installed, and the local site must be reachable (`ddev start`) |
+| Screenshots fail | `screenshotNode` must be Node 20+. If the script exits with code 3, run `npm --prefix .claude/skills/frontend/scripts install`. Chrome must be installed (or set `screenshotChrome`), and the local site must be reachable (`ddev start`) |
 | Build fails after Claude edits JS | Check your ESLint `ecmaVersion`. Old gulp setups (ES2015) fail on `?.`, `??`, `async/await` |
 | The stop gate keeps asking | It blocks only once per identical problem set. Set `"reviewGate": "warn"` to only get summaries |
 
@@ -409,7 +410,9 @@ Then remove the hook entries from `.claude/settings.json`, or restore `.claude/s
 │       ├── component_registry.py         per-project registry: component → Figma node, files, variants
 │       ├── component_doc.py              one folder per component: README with summary, screenshots, review
 │       ├── regression.py                 screenshots vs stored baseline (Pillow tolerant diff, else byte compare)
-│       └── capture.mjs                   full-page screenshots over Chrome DevTools (no npm packages)
+│       ├── playwright_check.mjs          three final screenshots and runtime checks (console, axe, LCP) with Playwright
+│       ├── capture.mjs                   raw full-page captures over Chrome DevTools (no npm packages; not used for docs)
+│       └── package.json                  Playwright and axe-core, installed with npm in this folder
 ├── agents/
 │   ├── fe-a11y-reviewer.md
 │   ├── fe-perf-reviewer.md
