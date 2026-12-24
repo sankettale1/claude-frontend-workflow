@@ -37,7 +37,7 @@ Routing: if the first word is `build`, `review`, `audit` or `fix`, use that mode
 
 `/frontend <component> [figma-url] [--url <page>] [--changed-only]`
 
-**Page URL, in this order:** the `--url` you pass (override) → the test URL registered for the component (`component_registry.py test-url <component>`, set when its test node was created) → none. If there is no URL, the runtime checks and screenshots are skipped, and you say so; to get one, run `test_node.py --component <component>` (it creates or reuses the test node and registers its URL).
+**Page URL, in this order:** the `--url` you pass (override) → the test URL registered for the component (`component_registry.py test-url <component>`, set when its test node was created) → none. If there is no URL, the runtime checks and screenshots are skipped, and you say so; to get one, run `test_node.py <paragraph_type> --set paragraph_view_mode=<mode>` for the paragraph that renders the component (the component's template is named `paragraph--<type>--<mode>.html.twig`, with dashes for underscores: `paragraph--strategic-cards--colour-illustration-card` gives `strategic_cards` and `colour_illustration_card`), then `component_registry.py test-url <component> --set <url> --nid <nid>`. `--component <name>` works only when the name is also a paragraph type.
 
 The reviews (accessibility, performance, coding standards) **always** run for every component. Figma and visual QA run **only** when a Figma URL is given.
 
@@ -81,7 +81,7 @@ Follow `references/figma-build.md` end to end. Summary of the gates (each one is
 **Order of work** (build and component mode, every time): **backend, test node, frontend, Playwright.**
 
 - **Backend first**: if the component needs a paragraph type, field, view mode or block that the project does not have yet (legacy themes, usually), add it and ask for confirmation before changing config. Skip this when the paragraph type already exists.
-- **Test node next**, right after the backend part, before any frontend code: `python3 .claude/skills/frontend/scripts/test_node.py <paragraph_type> [--set paragraph_view_mode=<variant>] [--languages ar]`. It creates or reuses a published test node and prints its URL. If the node was empty, it fills the fields with sample content. Run it again later; it never duplicates.
+- **Test node next**, right after the backend part, before any frontend code: `python3 .claude/skills/frontend/scripts/test_node.py <paragraph_type> [--set paragraph_view_mode=<variant>] [--languages ar]`. It creates or reuses a published test node and prints its URL. If the node was empty, it fills the fields with sample content. Run it again later; it never duplicates. It refuses a paragraph type the host page does not accept, and lists the accepted types.
 - **Frontend**: build or change the component, then run the theme build and cache clear.
 - **Playwright last**: use the test node URL as the `--url` for the screenshot and runtime checks.
 

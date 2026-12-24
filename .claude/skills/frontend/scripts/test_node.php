@@ -49,6 +49,14 @@ if (!$host_bundle) {
   $host_field = $best['field'];
 }
 
+if (!$cfg['list']) {
+  $host_def = $fm->getFieldDefinitions('node', $host_bundle)[$host_field] ?? NULL;
+  $accepted = $host_def ? array_keys($host_def->getSetting('handler_settings')['target_bundles'] ?? []) : [];
+  if (!in_array($type, $accepted, TRUE)) {
+    throw new \RuntimeException("Paragraph type '$type' is not accepted by $host_bundle.$host_field. Accepted types: " . implode(', ', $accepted) . '. A component that is a view mode of a paragraph needs that paragraph type plus --set paragraph_view_mode=<mode>.');
+  }
+}
+
 if ($cfg['list']) {
   $def = $fm->getFieldDefinitions('node', $host_bundle)[$host_field];
   echo json_encode(['host' => ['bundle' => $host_bundle, 'field' => $host_field],

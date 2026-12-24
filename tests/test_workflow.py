@@ -462,6 +462,29 @@ class TestNodeTests(unittest.TestCase):
             self.assertEqual(test_node.php_body(f), 'echo 1;')
 
 
+class LayoutTests(unittest.TestCase):
+    """Detection must work for the common Drupal layouts, not only web/."""
+
+    def make(self, root, docroot):
+        base = root if docroot == '.' else root / docroot
+        (base / 'core').mkdir(parents=True)
+        (base / 'core' / 'core.services.yml').write_text('services: {}\n')
+        theme = base / 'themes' / 'custom' / 'acme'
+        (theme / 'templates' / 'paragraphs' / 'Card').mkdir(parents=True)
+        (theme / 'acme.info.yml').write_text('type: theme\nname: Acme\n')
+        return theme
+
+    def test_theme_is_found_in_each_docroot_layout(self):
+        for docroot in ('web', 'docroot', 'html', 'public', '.'):
+            with self.subTest(docroot=docroot), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                theme = self.make(root, docroot)
+                cfg = detect_project.detect(root)
+                self.assertEqual(cfg['docroot'], docroot)
+                self.assertEqual(cfg['theme']['path'], theme.relative_to(root).as_posix())
+                self.assertNotIn('needsTheme', cfg)
+
+
 class EndToEndTests(unittest.TestCase):
     """Install, record a component, capture, regress, document: the whole flow in one temp project."""
 
@@ -853,6 +876,12 @@ class LiveDrupalTests(unittest.TestCase):
         nid1, nid2 = json.loads(first.stdout)[0]['nid'], json.loads(second.stdout)[0]['nid']
         self.assertEqual(nid1, nid2)
         self.assertEqual(json.loads(second.stdout)[0]['source'], 'existing')
+
+    def test_unknown_paragraph_type_is_refused(self):
+        run = subprocess.run([sys.executable, str(self.SCRIPT), 'colour_illustration_cards', '--dry-run'],
+                             cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('is not accepted by', run.stdout + run.stderr)
 
 
 if __name__ == '__main__':

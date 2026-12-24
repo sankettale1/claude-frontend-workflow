@@ -211,6 +211,17 @@ python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set <fi
 - Running it again **reuses** the page. It never creates a duplicate.
 - `--dry-run` shows what would happen and changes nothing.
 - `--no-register` keeps the page's URL out of the registry.
+- `--component NAME` works only when the component's name is also a paragraph type. Some
+  components are a view mode of another paragraph. For those, give the paragraph type and the
+  view mode, then point the component at the page:
+
+```bash
+python3 .claude/skills/frontend/scripts/test_node.py strategic_cards --set paragraph_view_mode=colour_illustration_card
+python3 .claude/skills/frontend/scripts/component_registry.py test-url colour-illustration-cards --set <url> --nid <nid>
+```
+
+- The tool checks the paragraph type before it saves anything. If the type is not accepted by
+  the page, it stops and lists the accepted types.
 
 ### Registry
 
@@ -352,6 +363,8 @@ The README is generated. Do not edit it by hand. Change the registry or run the 
 | Browser checks: "Could not load" | The site is not running, or the URL is wrong |
 | `frontend-registry.json` is not valid JSON | Fix or move the file. The tools refuse to overwrite it |
 | `/frontend` skips the browser checks | No page URL. Pass `--url`, or run `test_node.py --component <name>` |
+| Test page: "is not accepted by" | The paragraph type is not one the page accepts. Use the type and `--set paragraph_view_mode=<mode>` (see Test pages) |
+| Test page: the title shows, but no component | The test paragraph is empty or of the wrong type. Run `test_node.py` again after the fix; check the page in a browser |
 | The console shows 404 errors | Open `checks.json` and read `httpErrors`, which lists each URL |
 | An interaction check fails | Try the control in a browser. `interactions.json` lists each step |
 | LCP varies between loads | The first load is often a cold cache. Use the average |
@@ -388,6 +401,7 @@ Documents:
 
 | File | What it is |
 |---|---|
+| `docs/DEVELOPERS.md` | Developer guide: how the workflow works, script reference, config keys, tests, release checklist |
 | `docs/FINAL-RELEASE-READINESS.md` | The release report: what was tested, and what was not |
 | `docs/FINAL-WORKFLOW-VALIDATION.md` | The validation run on a real component |
 | `docs/CI-PREP.md` | Plan for continuous integration (not set up) |

@@ -2,11 +2,13 @@
 /**
  * Fill empty paragraphs on test nodes with sample content, so every component renders.
  *
- * Run from the Drupal project root (DDEV):
- *   ddev drush php:eval "\$types = ['audio', 'dashboard']; $(cat .claude/skills/frontend/scripts/paragraph_fill.php)"
+ * Normally run by test_node.py, which sets $fillcfg before this file:
+ *   types   paragraph types to fill, e.g. ['stats_highlight']
+ *   field   the host node's paragraph field, e.g. 'field_builder'
+ *   titles  optional map type => exact test node title (variants use their own title)
  *
- * For each type in $types, finds the paragraph of that type on the test nodes whose
- * title starts with "[FE workflow test] " and fills its empty fields:
+ * For each type, finds the paragraph of that type on the test node with that title and
+ * fills its empty fields:
  *   text and strings get sample text, links get example.org, list fields get their first
  *   allowed value, taxonomy and subqueue references get the first existing entity, and
  *   required paragraph references get up to two child items built the same way.
@@ -19,6 +21,9 @@ use Drupal\paragraphs\Entity\Paragraph;
 $etm = \Drupal::entityTypeManager();
 $fm = \Drupal::service('entity_field.manager');
 $prefix = '[FE workflow test] ';
+$types = $fillcfg['types'];
+$host_field = $fillcfg['field'];
+$titles = $fillcfg['titles'] ?? [];
 
 $first_id = function (string $entity_type, string $bundle_key, array $bundles) use ($etm) {
   foreach ($bundles as $bundle) {
@@ -110,14 +115,15 @@ $fill = function (Paragraph $p, int $depth) use (&$fill, $fm, $etm, $first_id) {
 };
 
 foreach ($types as $type) {
-  $nids = \Drupal::entityQuery('node')->condition('title', $prefix . $type)->accessCheck(FALSE)->execute();
+  $title = $titles[$type] ?? $prefix . $type;
+  $nids = \Drupal::entityQuery('node')->condition('title', $title)->accessCheck(FALSE)->execute();
   if (!$nids) {
     echo "$type: no test node\n";
     continue;
   }
   $node = $etm->getStorage('node')->load(reset($nids));
   $result = ['filled' => [], 'empty' => []];
-  foreach ($node->get('field_builder')->referencedEntities() as $para) {
+  foreach ($node->get($host_field)->referencedEntities() as $para) {
     if ($para->bundle() !== $type) {
       continue;
     }

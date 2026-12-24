@@ -1,0 +1,212 @@
+# Developer guide
+
+**Written for:** developers who maintain or extend this workflow. For using it on a project,
+read the [README](../README.md).
+
+## 1. What this repository is
+
+A set of files that `install.sh` copies into a Drupal project. Nothing here runs inside the
+project directly. The installed copy lives in the project under `.claude/`.
+
+| Path | What it is |
+|---|---|
+| `install.sh` | Installer: first install, `--force` update, `--dry-run`, `--verify` |
+| `.claude/skills/frontend/SKILL.md` | The `/frontend` command: the steps Claude follows |
+| `.claude/skills/frontend/scripts/` | Python (standard library only) and Node (Playwright, axe) tools |
+| `.claude/agents/fe-*.md` | Four reviewer sub-agents: accessibility, performance, standards, visual QA |
+| `.claude/hooks/*.py` | Session start, command and path guards, edit scan, stop gate, notify |
+| `tests/test_workflow.py` | The test suite |
+| `docs/` | Release, validation and CI notes |
+| `frontend-known-issues.example.json` | Example of the known-issues file |
+
+## 2. How a `/frontend <component>` run flows
+
+1. **Resolve.** `component_registry.py` finds the component's record. `component_files.py`
+   lists its templates, libraries, styles and scripts.
+2. **Reviews (static).** `fe_scan.py` plus three reviewers (accessibility, performance,
+   standards) run in parallel and write JSON. Their findings are merged into `report.json`.
+3. **Test page.** `test_node.py` creates or reuses a published node that renders the component
+   (section 5).
+4. **Browser checks.** `playwright_check.mjs` takes screenshots at 390, 768 and 1440 px, runs
+   axe, collects console and HTTP errors, and measures LCP (three loads per width).
+   `interactions.mjs` tests tabs, carousels and accordions at the same widths.
+   Results go to `checks.json` and `interactions.json`.
+5. **Known issues.** `known_issues.py` marks each accessibility problem as new, known or grew.
+6. **Summary.** `run_summary.py` writes `summary.md`: one status and one category per check.
+   A FAIL is never shown as KNOWN.
+7. **Documentation.** `component_doc.py` writes the component README and screenshots.
+   `regression.py` compares screenshots with the accepted baseline.
+
+Reports go to `<reportsDir>/<component>-<date>/`. Component docs go to `<componentDocs>/<component>/`.
+
+## 3. Script reference
+
+| Script | Role | Main inputs | Output |
+|---|---|---|---|
+| `fe_common.py` | Project root and config loading | `.claude/frontend.config.json` | Python values |
+| `detect_project.py` | Detects docroot, theme, build, stack | Project tree | Config (`--write` to save) |
+| `component_files.py` | Finds files for a component | Name or path | Files (`--json`) |
+| `component_registry.py` | Component records, Figma links, test URLs | `frontend-registry.json` | Updated registry (atomic save) |
+| `test_node.py` | Creates or reuses test pages (calls drush) | Type, `--set`, config | JSON or table |
+| `test_node.php` | Creates or reconciles the test node | `$cfg` (base64 JSON) | JSON on stdout |
+| `paragraph_fill.php` | Fills empty fields on a test paragraph | `$fillcfg` (base64 JSON) | Text lines |
+| `playwright_check.mjs` | Screenshots, axe, errors, LCP | URL, component dir, `--report-dir` | `checks.json`, PNGs |
+| `interactions.mjs` | Interaction checks at each width | URL, `--widths`, `--report-dir` | `interactions.json` |
+| `known_issues.py` | Loads and classifies known accessibility issues | Known-issues file, axe JSON | Status per issue |
+| `regression.py` | Screenshot comparison with baseline | Component docs folder | `regression.json` |
+| `component_doc.py` | Writes the component README | Reports, registry | `README.md` |
+| `run_summary.py` | Writes `summary.md` | Report folder | Markdown |
+| `verify_install.py` | Read-only install check | Project path | PASS/WARN/FAIL/SKIPPED |
+| `fe_scan.py` | Static checks on files or changed lines | File paths, `--base` | Findings |
+| `changed_files.py` | Files changed on the branch | Git base | File list |
+
+Scripts that call the browser or Drupal must print one clear line when they cannot run, and exit
+non-zero. They must not write partial results.
+
+## 4. Configuration
+
+`install.sh` writes `.claude/frontend.config.json` the first time, from detection. It never
+overwrites it afterwards. These keys are read by the tools:
+
+| Key | Used by | Notes |
+|---|---|---|
+| `stack` | SKILL, installer | `drupal-legacy`, `drupal-sdc` or another stack |
+| `docroot` | Detection, paths | `web`, `docroot`, `html`, `public` or `.` |
+| `theme.path` | Everything that reads the theme | Relative to the project root |
+| `theme.name` | Reports | Theme machine name |
+| `otherThemes` | Review scope | Other custom themes |
+| `localUrl` | Browser checks, test pages | Site address. Empty means those checks cannot run |
+| `build` | Build mode | `{ "command", "cwd", "node" }` |
+| `compiled` | Build detection | Source and output pairs for Sass and JS |
+| `rtl` | Build and review | Whether RTL twins exist |
+| `screenshotNode` | Browser checks | Node 20+ binary. Node 16 fails |
+| `screenshotChrome` | Browser checks | Optional path to Chrome |
+| `testNodes` | `test_node.py` | `contentType`, `paragraphField`, `referenceNode`, `titlePrefix`, `languages` |
+| `reportsDir` | Reports | Where review folders go |
+| `componentDocs` | Component docs | Defaults to `<theme>/docs/components` |
+| `reviewRoots` | Review scope | Directories the reviewers may read |
+| `protectedPaths`, `askPaths` | Guard hooks | Paths that are blocked or need approval |
+| `reviewGate` | Stop hook | `block` or `warn` |
+| `cacheClear` | After changes | Command to clear Drupal cache |
+
+Rules:
+- Never overwrite a user's value. Add a new key with a default instead.
+- A missing key must fall back to a safe default or produce a clear SKIPPED message.
+
+## 5. Test pages
+
+A test page is a published node titled `<titlePrefix><label>`, holding one paragraph.
+The label is the paragraph type plus any `--set` values.
+
+**Type resolution.** `test_node.py` takes paragraph types, not component names.
+`--component NAME` is a shortcut that turns the name into a type. It works only when the
+component name is also a paragraph type. A component that is a view mode of another paragraph
+must use that paragraph type plus `--set paragraph_view_mode=<mode>`.
+
+Example: `colour-illustration-cards` is a view mode of `strategic_cards`:
+
+```bash
+python3 .claude/skills/frontend/scripts/test_node.py strategic_cards --set paragraph_view_mode=colour_illustration_card
+python3 .claude/skills/frontend/scripts/component_registry.py test-url colour-illustration-cards \
+  --set https://<site>/en/node/<nid> --nid <nid>
+```
+
+**Validation.** Before anything is saved, `test_node.php` checks that the paragraph type is in
+the host field's accepted types. If not, it fails and lists the accepted types. This check runs
+in `--dry-run` too.
+
+**Reuse.** A run looks for an existing node with the exact title and reuses it. It never
+creates a second node with the same title.
+
+**Fill.** When a page is newly created, `paragraph_fill.php` fills empty fields with sample
+content. It finds the node by the exact title and uses the configured host field. It never
+changes a field that already has a value.
+
+**Registry side effect.** `test_node.py` registers the URL under a name made from the label.
+A view-mode label therefore creates a new registry entry. Pass `--no-register` and set the URL
+on the real component with `component_registry.py test-url` when that is not wanted.
+
+**Never delete** a `[FE workflow test]` node. Unpublish or leave it, and tell the project owner.
+
+## 6. Supported project layouts
+
+Detection (`detect_project.py`) accepts:
+- a docroot named `web`, `docroot`, `html`, `public` or `.` (the project root). It is found from
+  `core/lib/Drupal.php`, or from `core/core.services.yml`, `themes/custom` or `modules/custom` when
+  core is not installed yet.
+- a theme in `<docroot>/themes/custom/<name>`, or in `themes/custom/<name>` at the project root.
+- `needsTheme: true` in the config when no theme is found. Nothing is guessed.
+
+`tests/test_workflow.py::LayoutTests` checks each docroot name. Add a case there when you
+support a new layout.
+
+Not yet covered by tests: themes under `themes/contrib`, themes nested deeper than one folder,
+projects where the theme has no `package.json`, and Drupal 7. Check these with a real project
+before claiming support.
+
+## 7. Tests
+
+```bash
+cd <this repository>
+FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s tests
+```
+
+- Standard library only. Browser tests need Node 20+ with the Playwright packages installed, and
+  Chrome at `/usr/bin/google-chrome` (or the path in `FE_CHROME` if your test uses it).
+- Live Drupal tests run only with `FE_LIVE_PROJECT=<project>` and `FE_LIVE_PAGE=<url>`. They
+  use a real site and create one test node if needed. Without these variables they are skipped.
+- Pillow is optional. Image-diff tests are skipped when it is missing.
+- Do not weaken a test to make it pass. If a behaviour changes on purpose, update the test and say
+  why in the commit message.
+
+Each new behaviour needs a test. Each bug fix needs a test that fails without the fix.
+
+## 8. Changing the workflow
+
+1. Edit the file in this repository.
+2. Run the test suite. Run `python3 -m py_compile` on changed Python files and `node --check` on
+   changed `.mjs` files. Run `php -l` on changed PHP files.
+3. Test on a copy of a real project: `./install.sh <copy>` for a first install, then
+   `./install.sh <copy> --force` for an update, then `./install.sh <copy> --verify`.
+4. If you add a script, add it to `REQUIRED_SCRIPTS` in `verify_install.py`. If you add a
+   reviewer or hook, add it to the matching list too.
+5. Update the README (users) or this guide (developers) when behaviour changes.
+6. Commit with a clear message and push only when the owner asks.
+
+Code style for scripts:
+- Python 3.8 compatible, standard library only.
+- Keep scripts runnable on their own, with `--help`.
+- Write explanations in the docs or the commit message, not as comments in code.
+
+## 9. Installer behaviour
+
+- `--dry-run` prints what would change and writes nothing.
+- A first install copies the skill, agents and hooks, and writes the config from detection.
+- `--force` replaces the workflow's own files. It never overwrites `frontend.config.json`,
+  `frontend-registry.json`, known-issues files, reports or component docs. Files that the
+  workflow no longer ships are listed, not deleted.
+- `.claude/settings.json` gets the hook entries it lacks. The original is kept as
+  `settings.json.bak` (or `settings.json.bak-<timestamp>` if that exists).
+- An invalid `settings.json` stops the install before anything is written.
+- `--verify` checks the installed project and never changes it.
+
+## 10. Release checklist
+
+- [ ] Test suite passes, with live tests run against a real project (note the counts).
+- [ ] `install.sh` tested on a fresh copy, on an existing install (`--force`), and with `--verify`.
+- [ ] Layout tests pass for every docroot name the project lists.
+- [ ] Browser checks run on a real test page with Node 20+ (note the Node and Chrome versions).
+- [ ] Figma Build, Compare and Fix each run on at least one component, or the gap is stated.
+- [ ] README and this guide match the behaviour.
+- [ ] Release report updated in `docs/FINAL-RELEASE-READINESS.md`.
+- [ ] Commit and push, with the approval of the owner.
+
+## 11. Known limitations
+
+- `--component` works only when the component name is also a paragraph type. Use the explicit
+  form for view modes (section 5).
+- Figma Build, Compare and Fix need a token that can read the file. A 403 means the account
+  cannot see it.
+- LCP is measured without throttling, so it shows change, not real-user speed.
+- Only one Drupal project has been run end to end. Other layouts are covered by detection tests
+  only.

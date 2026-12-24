@@ -7,8 +7,9 @@
 
 **Ready for internal use on Drupal legacy themes with the limits below. Not yet ready to roll
 out as a standard.** The workflow is tested and installs cleanly on a fresh copy and on an
-existing install. Two things are still open: the live project copy is stale, and the Figma and
-build/fix paths have not been run end to end.
+existing install. The Global.Upstream copy was updated (`--force`) and passes verify. Figma Build and
+Fix have not been run; Figma Compare was run visually on one component. Figma access needs the account
+to see the design file: a 403 blocks all Figma steps.
 
 ## 1. Test results
 
@@ -20,21 +21,17 @@ FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s te
 
 | Result | Count |
 |---|---|
-| Passed | 67 |
+| Passed | 71 |
 | Failed | 0 |
-| Skipped | 3 |
-| Total | 70 |
+| Skipped | 1 |
+| Total | 72 |
 
-Skipped by design:
+Skipped by design: the image-diff test needs Pillow, which is not installed on this machine. The
+regression check then falls back to byte comparison.
 
-| Test | Reason |
-|---|---|
-| Image-diff test | Pillow is not installed on this machine. The regression check falls back to byte comparison |
-| Live Drupal test (dry run) | Needs `FE_LIVE_PROJECT` and `FE_LIVE_PAGE` |
-| Live Drupal test (reuse node) | Needs `FE_LIVE_PROJECT` and `FE_LIVE_PAGE` |
-
-Live Drupal tests were run earlier against Global.Upstream (`FE_LIVE_PAGE` on node 672379): 2 of 2
-passed. They were not re-run after the last round of edits, so treat that result as previous.
+With `FE_LIVE_PROJECT=/home/kushal/Global.Upstream` and `FE_LIVE_PAGE` set to a test page, the
+live Drupal tests pass (dry run writes nothing; a repeat run reuses the node; an unknown paragraph
+type is refused).
 
 Syntax checks: `node --check` on the `.mjs` files, `php -l` on the PHP files, `py_compile` on all
 Python files. No Python linter is installed, so style was not linted.
@@ -88,6 +85,21 @@ That changes the project's workflow folder, so it needs your approval. It has no
 - **Test pages:** a missing `localUrl` gives a clear error. Reruns reuse the page.
 - **Documentation:** README rewritten in plain language; `docs/CI-PREP.md` is a plan only.
 
+## 3a. Fixes in this round
+
+- **Test pages on view-mode components.** `test_node.py --component colour-illustration-cards` turned
+  the name into a paragraph type that does not exist. It created an empty paragraph and reported
+  success. Now `test_node.php` refuses any type the host field does not accept, and lists the
+  accepted types. The check also runs in `--dry-run`. A live test covers it.
+- **Error messages.** `test_node.py` now shows the actual drush error. It used to cut it off.
+- **Fill on variants.** `paragraph_fill.php` looked up test nodes by the bare type name, so variant
+  pages were never filled. It now uses the exact title and the configured host field. The
+  hardcoded `field_builder` is gone.
+- **Docroot detection.** A `public/` docroot was not found when Drupal core was not installed.
+  Added, with a layout test for `web`, `docroot`, `html`, `public` and the project root.
+- **Docs.** New developer guide (`docs/DEVELOPERS.md`). README and `SKILL.md` now explain the
+  view-mode case.
+
 ## 4. Backward compatibility
 
 | Situation | Behaviour |
@@ -116,9 +128,11 @@ correctly reports them; its own pass does not depend on them.
 
 | # | Blocker | Owner / next step |
 |---|---|---|
-| 1 | Project copy is stale (FAIL on scripts) | Approve `install.sh --force` on Global.Upstream |
-| 2 | Figma build, compare and fix modes not run end to end | Run one component through each, with a Figma token |
-| 3 | Default Node on the project is 16 | Set `screenshotNode` in the project config |
+| 1 | Figma Build not run end to end | Needs approval to change theme files (or a scratch copy) |
+| 2 | Figma Fix not run; compare found colour and icon differences on `colour-illustration-cards` | Needs approval to change the component |
+| 3 | Figma token rotation: the token was pasted into chat; the MCP config still has the old key | Rotate in Figma; point `.mcp.json` at `FIGMA_API_KEY` |
+| 4 | Project copy predates the `test_node` fixes | Re-run `install.sh --force` after the fixes are committed |
+| 5 | Broken test node 672391 (`[FE workflow test] colour_illustration_cards`) still in the database | Owner to delete or unpublish; not deleted by the workflow |
 
 ## 7. Limitations (not blockers)
 
@@ -128,14 +142,15 @@ correctly reports them; its own pass does not depend on them.
 - Test pages live in the local database; CI cannot create them without a running site.
 - Only one Drupal project has been tested.
 
-## 8. Files changed in this round
+## 8. Files changed
 
-Workflow repository, commit `0d4d702`:
+Workflow repository (commits `0d4d702`, then the fixes in section 3a):
 
 - `install.sh`, `README.md`, `.claude/skills/frontend/SKILL.md`
 - `.claude/skills/frontend/scripts/verify_install.py` (new), `run_summary.py` (new)
+- `.claude/skills/frontend/scripts/test_node.py`, `test_node.php`, `paragraph_fill.php`, `detect_project.py`
 - `tests/test_workflow.py`
-- `docs/FINAL-RELEASE-READINESS.md` (this report)
+- `docs/DEVELOPERS.md` (new), `docs/FINAL-RELEASE-READINESS.md` (this report)
 
 Global.Upstream: no changes in this round. The only earlier project change was the approved
 `testNodes` block in `.claude/frontend.config.json`.

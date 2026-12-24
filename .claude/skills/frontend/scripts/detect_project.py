@@ -47,7 +47,7 @@ def find_docroot(root):
     for d in ('web', 'docroot', 'html', 'public', '.'):
         if (root / d / 'core' / 'lib' / 'Drupal.php').exists():
             return d
-    for d in ('web', 'docroot', 'html', '.'):  # core not installed yet: look for core/, custom themes or modules
+    for d in ('web', 'docroot', 'html', 'public', '.'):  # core not installed yet: look for core/, custom themes or modules
         if ((root / d / 'core' / 'core.services.yml').exists() or (root / d / 'themes' / 'custom').is_dir()
                 or (root / d / 'modules' / 'custom').is_dir()):
             return d

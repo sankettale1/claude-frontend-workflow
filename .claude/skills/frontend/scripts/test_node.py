@@ -64,11 +64,13 @@ def run_php(root, code):
     cmd = drush_command(root) + ['php:eval', code]
     result = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
     if result.returncode != 0:
-        tail = (result.stderr or result.stdout).strip().splitlines()[-6:]
+        text = re.sub(r'\x1b\[[0-9;]*m', '', (result.stderr or '') + '\n' + (result.stdout or ''))
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        lines = [line for line in lines if not line.startswith('Failed to run drush')]
         hint = ''
-        if cmd[0] == 'ddev' and any('not running' in line.lower() or 'project is not' in line.lower() for line in tail):
+        if cmd[0] == 'ddev' and any('not running' in line.lower() or 'project is not' in line.lower() for line in lines):
             hint = '\n  Start the site first: ddev start'
-        fail('drush failed:\n  ' + '\n  '.join(tail) + hint)
+        fail('drush failed:\n  ' + '\n  '.join(lines[:6] or ['no output']) + hint)
     return result.stdout
 
 
@@ -128,7 +130,11 @@ def ensure_node(root, conf, ptype, sets, languages, dry_run):
     if dry_run:
         return result
     if result.get('source') == 'empty':
-        run_php(root, "$types = ['%s'];" % ptype + '\n' + php_body(HERE / 'paragraph_fill.php'))
+        title = conf.get('titlePrefix', '[FE workflow test] ') + label_for(ptype, sets)
+        fill = {'types': [ptype], 'field': result['host']['field'], 'titles': {ptype: title}}
+        encoded = base64.b64encode(json.dumps(fill).encode()).decode()
+        run_php(root, "$fillcfg = json_decode(base64_decode('%s'), true);\n" % encoded
+                + php_body(HERE / 'paragraph_fill.php'))
         result['filled'] = True
     return result
 
