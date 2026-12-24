@@ -57,7 +57,7 @@ The reviews (accessibility, performance, coding standards) **always** run for ev
    Give every agent the same brief: stack, theme path, the component name, the exact `reviewFiles` list, the library names and preprocess functions with line numbers (copy them from the `component_files.py --json` output, never from memory; an entry with a `variable` is a preprocess that sets that template variable), the spec path (`<componentDocs>/<name>/SPEC.md`, if it exists), the page URL if any (the perf and a11y agents then also run their runtime checks), and the instruction to return their JSON block. By default reviewers judge **whole files** (this is a component review); with `--changed-only` tell them to judge only lines changed on the branch (`fe_scan.py --base auto`).
 4. **Merge and report** exactly as in Mode: review steps 4–6, with slug = the component name, `mode: "component"`, and `files` = the resolved list.
 5. **Offer fix**: `AskUserQuestion`: "Fix the N auto-fixable findings now?" with the options Fix now / Show me first / Not now. On "Fix now", run **Mode: fix** with this report, then re-run only the scan (not the agents) to show before/after.
-6. **Screenshots and runtime checks** (only when a page URL is given): run Playwright with the Node from `screenshotNode` (Node 20+). Use the three breakpoints from `screenshotWidths` (default `390,768,1440`), and pass the report folder of this run so the checks are kept with the review:
+6. **Screenshots and runtime checks** (only when a page URL is given; if there is none, create a test node first with `test_node.py <paragraph_type>` and use its URL): run Playwright with the Node from `screenshotNode` (Node 20+). Use the three breakpoints from `screenshotWidths` (default `390,768,1440`), and pass the report folder of this run so the checks are kept with the review:
    `node .claude/skills/frontend/scripts/playwright_check.mjs <url> <componentDocs>/<slug> --widths <widths> --chrome <screenshotChrome> --report-dir <reportsDir>/<slug>-<YYYY-MM-DD>`
    This writes exactly three final images, `screenshots/mobile.png`, `tablet.png` and `desktop.png`, and replaces the previous ones; any other PNG in that folder is removed. It also writes `checks.json` (console errors, failed requests, axe violations and LCP per width) into the report folder. If the packages are missing, it exits with code 3: run `npm --prefix .claude/skills/frontend/scripts install` and retry. Do not capture the whole site; use the page that renders the component.
 7. **Regression**: `python3 .claude/skills/frontend/scripts/regression.py <slug>`. It compares the three final images with the hidden `.baseline/` folder. The first capture becomes the baseline. On a later run, any changed width is reported; ask (`AskUserQuestion`): accept as the new baseline (`regression.py <slug> --accept`), or fix the regression. Never accept silently. Without Pillow the check is an exact byte compare, which the result says.
@@ -74,6 +74,13 @@ Follow `references/figma-build.md` end to end. Summary of the gates (each one is
 3. **Diffs to existing files**: adapter templates, `<theme>.libraries.yml`, `.theme` preprocess, shown before writing.
 4. **Build**: run the theme build and clear the cache (ask first).
 5. **Visual QA**: `fe-visual-qa` subagent; the user accepts or asks for fixes.
+
+**Order of work** (build and component mode, every time): **backend, test node, frontend, Playwright.**
+
+- **Backend first**: if the component needs a paragraph type, field, view mode or block that the project does not have yet (legacy themes, usually), add it and ask for confirmation before changing config. Skip this when the paragraph type already exists.
+- **Test node next**, right after the backend part, before any frontend code: `python3 .claude/skills/frontend/scripts/test_node.py <paragraph_type> [--set paragraph_view_mode=<variant>] [--languages ar]`. It creates or reuses a published test node and prints its URL. If the node was empty, it fills the fields with sample content. Run it again later; it never duplicates.
+- **Frontend**: build or change the component, then run the theme build and cache clear.
+- **Playwright last**: use the test node URL as the `--url` for the screenshot and runtime checks.
 
 Then run **Mode: review** on every file you created or changed.
 

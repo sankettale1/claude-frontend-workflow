@@ -151,6 +151,7 @@ Every field:
 | `componentDocs` | Where each component's folder (README + `screenshots/` with the three final images) is written. Optional; defaults to `<theme>/docs/components`. | `"themes/custom/mytheme/docs/components"` |
 | `screenshotWidths` | Widths for page captures, in px. Optional. | `[390, 768, 1440]` |
 | `screenshotChrome` | Chrome/Chromium binary for captures. Optional. | `"/usr/bin/google-chrome"` |
+| `testNodes` | Settings for test nodes (see [Test nodes](#test-nodes)). Optional: the host type is detected if omitted. | `{ "contentType": "hq_complex_page", "paragraphField": "field_builder", "referenceNode": 672094, "languages": ["ar"] }` |
 
 Examples of `compiled`:
 
@@ -219,6 +220,25 @@ python3 .claude/skills/frontend/scripts/changed_files.py                   # fro
 ```
 
 ---
+
+## Test nodes
+
+A test node is a published page that renders one paragraph type, so Playwright can screenshot and check a component that is not on any real page yet.
+
+```bash
+python3 .claude/skills/frontend/scripts/test_node.py --list                       # types the host accepts
+python3 .claude/skills/frontend/scripts/test_node.py stats_highlight              # one node
+python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set paragraph_view_mode=gradient_text_only --languages ar
+python3 .claude/skills/frontend/scripts/test_node.py --all --languages ar         # one per type
+```
+
+- Needs DDEV running (`ddev start`). It calls `ddev drush php:eval`.
+- It **reuses** an existing node with the same title (`[FE workflow test] <type> [<variant>]`), so running it again never duplicates. It republishes the node and fixes its domain access and translations.
+- An empty paragraph type is filled with sample text, links, and first list values (`paragraph_fill.php`).
+- Domain access is copied from `testNodes.referenceNode` if set; otherwise from the published test node that has the most domains. Without public domain access the page returns 403 for anonymous visitors, and the script prints a warning.
+- Output: one line per node with its English and Arabic URLs. Use the English URL as `--url` for `/frontend`.
+
+In a new project, the host content type and paragraph field are detected automatically. Set `testNodes` only to pin them or to name a reference node.
 
 ## 6. Usage
 
@@ -410,6 +430,9 @@ Then remove the hook entries from `.claude/settings.json`, or restore `.claude/s
 │       ├── component_registry.py         per-project registry: component → Figma node, files, variants
 │       ├── component_doc.py              one folder per component: README with summary, screenshots, review
 │       ├── regression.py                 screenshots vs stored baseline (Pillow tolerant diff, else byte compare)
+│       ├── test_node.py                  creates or reuses a test node per paragraph type (through DDEV drush)
+│       ├── test_node.php                 the Drupal side of test_node.py: node, paragraph, domain access, translations
+│       ├── paragraph_fill.php            fills empty paragraph fields on test nodes with sample content
 │       ├── playwright_check.mjs          three final screenshots and runtime checks (console, axe, LCP) with Playwright
 │       ├── capture.mjs                   raw full-page captures over Chrome DevTools (no npm packages; not used for docs)
 │       └── package.json                  Playwright and axe-core, installed with npm in this folder

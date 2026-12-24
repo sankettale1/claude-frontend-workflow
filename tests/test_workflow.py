@@ -23,6 +23,7 @@ import component_doc  # noqa: E402
 import component_registry  # noqa: E402
 import detect_project  # noqa: E402
 import regression  # noqa: E402
+import test_node  # noqa: E402
 
 try:
     import PIL  # noqa: F401
@@ -327,6 +328,38 @@ class ComponentFilesTests(unittest.TestCase):
             variables = [p.get('variable') for p in found]
             self.assertIn('acme_filters', variables)
             self.assertNotIn('other', variables)
+
+
+class TestNodeTests(unittest.TestCase):
+    def test_payload_round_trips_the_settings(self):
+        import base64
+        data = {'type': 'stats_highlight', 'set': {'paragraph_view_mode': 'statement'}, 'languages': ['ar']}
+        line = test_node.payload(data)
+        encoded = line.split("'")[1]
+        self.assertEqual(json.loads(base64.b64decode(encoded)), data)
+        self.assertTrue(line.startswith('$cfg = json_decode('))
+
+    def test_last_json_takes_the_final_json_line(self):
+        out = 'Warning: something\n{"nid": 1}\nnoise\n{"nid": 672390, "source": "copied"}\n'
+        self.assertEqual(test_node.last_json(out)['nid'], 672390)
+
+    def test_parse_sets_splits_on_first_equals(self):
+        self.assertEqual(test_node.parse_sets(['paragraph_view_mode=gradient_text_only', 'a=b=c']),
+                         {'paragraph_view_mode': 'gradient_text_only', 'a': 'b=c'})
+
+    def test_parse_sets_rejects_missing_equals(self):
+        with self.assertRaises(SystemExit):
+            test_node.parse_sets(['no_equals_here'])
+
+    def test_type_names_are_restricted(self):
+        self.assertTrue(test_node.TYPE_RE.match('colour_illustration_card'))
+        self.assertIsNone(test_node.TYPE_RE.match('bad type;drop'))
+
+    def test_php_body_drops_the_open_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'x.php'
+            f.write_text('<?php\necho 1;\n')
+            self.assertEqual(test_node.php_body(f), 'echo 1;')
 
 
 class EndToEndTests(unittest.TestCase):
