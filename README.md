@@ -131,7 +131,6 @@ The installer fills in `.claude/frontend.config.json`. Check these values first:
 | `build` | How to build the theme | `{ "command": "npm run build", "cwd": "web/themes/custom/mytheme" }` |
 | `screenshotNode` | Node 20+ binary for the browser checks | `"~/.nvm/versions/node/v22.9.0/bin/node"` |
 | `screenshotChrome` | Chrome binary (optional) | `"/usr/bin/google-chrome"` |
-| `screenshotWidths` | The three widths | `[390, 768, 1440]` |
 | `reviewGate` | `block` or `warn` at the end of a session | `"block"` |
 
 ### Test pages (optional, recommended)
@@ -206,7 +205,7 @@ python3 .claude/skills/frontend/scripts/test_node.py --component accordion      
 python3 .claude/skills/frontend/scripts/test_node.py stats_highlight --dry-run  # show, change nothing
 python3 .claude/skills/frontend/scripts/test_node.py --list                     # types you can use
 python3 .claude/skills/frontend/scripts/test_node.py --all                      # one page per type
-python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set paragraph_view_mode=gradient_text_only
+python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set <field>=<value>
 ```
 
 - Running it again **reuses** the page. It never creates a duplicate.
@@ -348,7 +347,6 @@ The README is generated. Do not edit it by hand. Change the registry or run the 
 | `--verify` shows FAIL for `theme.path` | Set it to your theme folder in `frontend.config.json` |
 | `localUrl` is empty | Set it to your site address. For DDEV, run `ddev describe` |
 | Test page: "DDEV (or drush) was not found" | Start the site with `ddev start` in the project |
-| Test page returns 403 | Set `testNodes.referenceNode` to a public page, then run `test_node.py` again |
 | Browser checks: "need Node 20 or newer" | Set `screenshotNode` to a Node 20+ binary |
 | Browser checks: "need their packages" | Run `npm --prefix .claude/skills/frontend/scripts install` |
 | Browser checks: "Could not load" | The site is not running, or the URL is wrong |
@@ -365,11 +363,10 @@ The README is generated. Do not edit it by hand. Change the registry or run the 
 ## 13. Limitations
 
 - **Interaction checks cover three components**: timeline, carousel and accordion.
-- **Keyboard checks** cannot run on a component whose control is not a real button.
 - **Test pages live in the local database.** CI cannot create them without a site (see `docs/CI-PREP.md`).
 - **LCP is measured locally**, without network throttling. It shows change, not real-user speed.
 - **Static reviewers** read the code. They miss problems that only appear in a browser; the browser checks catch those.
-- **Without Pillow**, screenshot comparison is exact, so small rendering noise shows as a change.
+- **Without Pillow**, screenshot comparison is byte-exact, so small rendering noise shows as a change.
 - **Figma builds** need a token and a connected Figma server.
 - **Validation** was run step by step in a test copy of a real project. See `docs/FINAL-RELEASE-READINESS.md` for exactly what was run.
 
@@ -383,7 +380,7 @@ Run the workflow's tests from this repository:
 FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s tests
 ```
 
-- Browser tests need Node 20+, the packages installed in `.claude/skills/frontend/scripts`, and Chrome (set `FE_CHROME` if it is not at `/usr/bin/google-chrome`).
+- Browser tests need Node 20+, the packages installed in `.claude/skills/frontend/scripts`, and Chrome at `/usr/bin/google-chrome` (or the path set in `screenshotChrome`).
 - Three tests are skipped by design: one needs Pillow, and two live Drupal tests run only when you
   give them a project and a page: `FE_LIVE_PROJECT=<project> FE_LIVE_PAGE=<url>`.
 

@@ -1,7 +1,11 @@
 # Final validation: AI frontend workflow
 
 **Date:** 2026-12-24. **Written for:** the QED42 frontend team and the developer who
-approves this workflow. **Status:** nothing is committed or pushed.
+approves this workflow.
+
+> **Superseded in part.** This report predates the installer, verify and summary changes. For
+> the current test counts, install results and remaining blockers, see
+> [FINAL-RELEASE-READINESS.md](FINAL-RELEASE-READINESS.md).
 
 ## A. Executive summary
 
