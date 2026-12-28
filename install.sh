@@ -47,7 +47,11 @@ if ! command -v git >/dev/null 2>&1; then
   echo "note: git not found. Changed-line scanning needs git (install it for full checks)."
 fi
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 20 ]]; then
-  echo "note: screenshots and runtime checks need Node 20 or newer (set screenshotNode in the config)."
+  if compgen -G "$HOME/.nvm/versions/node/v[2-9][0-9].*/bin/node" >/dev/null; then
+    echo "note: the default node is older than 20; screenshots will use the newest nvm Node 20+ (screenshotNode in the config)."
+  else
+    echo "note: screenshots and runtime checks need Node 20 or newer. Install it, then set screenshotNode in the config."
+  fi
 fi
 
 if [[ $dry == 0 ]]; then
@@ -175,10 +179,10 @@ if [[ ! -e "$dest/frontend.config.json" ]]; then
   elif python3 "$dest/skills/frontend/scripts/detect_project.py" "$target" --write >/dev/null 2>&1; then
     echo "  detected       .claude/frontend.config.json"
     summary "$dest/frontend.config.json"
-    echo "  -> check these values in .claude/frontend.config.json (README: Configure)"
+    echo "  -> check these values in .claude/frontend.config.json (README: Check the settings)"
   else
     cp "$here/.claude/frontend.config.example.json" "$dest/frontend.config.json"
-    echo "  added          .claude/frontend.config.json (example)   <-- edit this for your project (README: Configure)"
+    echo "  added          .claude/frontend.config.json (example)   <-- edit this for your project (README: Check the settings)"
   fi
 else
   echo "  kept           .claude/frontend.config.json (already exists; never overwritten)"

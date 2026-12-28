@@ -44,10 +44,11 @@ def split_by_scope(violations):
     for v in violations:
         n_in = v.get('scopeNodes', 0) or 0
         n_out = (v.get('nodes', 0) or 0) - n_in
+        within = v.get('scopeTargets') or []
         if n_in:
-            inside.append({**v, 'nodes': n_in})
+            inside.append({**v, 'nodes': n_in, 'targets': within})
         if n_out > 0:
-            outside.append({**v, 'nodes': n_out})
+            outside.append({**v, 'nodes': n_out, 'targets': [x for x in v.get('targets') or [] if x not in within]})
     return inside, outside
 
 

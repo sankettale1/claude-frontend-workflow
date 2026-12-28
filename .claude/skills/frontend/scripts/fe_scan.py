@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fe_common import SDC_REF, extensions, load_config, owner_extension, project_root, sdc_component  # noqa: E402
+from fe_common import SDC_REF, extensions, load_config, merge_base, owner_extension, project_root, sdc_component  # noqa: E402
 
 MARKUP = ('.twig', '.html', '.htm', '.vue', '.jsx', '.tsx', '.svelte', '.astro')
 STYLE = ('.scss', '.sass', '.pcss', '.css', '.less')
@@ -125,13 +125,8 @@ def git_root(path):
 def resolve_base(root, base):
     if base != 'auto':
         return base
-    for ref in ('origin/main', 'origin/master', 'origin/develop', 'main', 'master', 'develop'):
-        ok = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', '-q', ref], capture_output=True)
-        if ok.returncode == 0:
-            mb = subprocess.run(['git', '-C', str(root), 'merge-base', 'HEAD', ref], capture_output=True, text=True)
-            if mb.returncode == 0:
-                return mb.stdout.strip()
-    return 'HEAD'
+    _, sha = merge_base(root)
+    return sha or 'HEAD'
 
 
 def added_lines(path, base='HEAD'):

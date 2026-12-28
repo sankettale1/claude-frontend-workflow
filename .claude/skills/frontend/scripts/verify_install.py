@@ -9,6 +9,7 @@ Each check prints one line: PASS, WARN, FAIL or SKIPPED, with the fix for anythi
 not a pass. Exit code 0 when nothing failed (warnings are allowed), 1 otherwise.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -132,13 +133,14 @@ def main(argv):
         else:
             out.add('PASS', 'known accessibility issues readable')
 
-    node = shutil.which('node')
+    configured = os.path.expanduser(str(cfg.get('screenshotNode') or 'node'))
+    node = configured if os.path.isfile(configured) else shutil.which(configured)
     if not node:
-        out.add('WARN', 'Node.js', 'not found: install Node 20+ for screenshots and interaction checks')
+        out.add('WARN', f'Node.js ({configured})', 'not found: install Node 20+ and set screenshotNode in the config')
     else:
         ver = subprocess.run([node, '-p', 'process.versions.node'], capture_output=True, text=True).stdout.strip()
         if ver and int(ver.split('.')[0]) >= 20:
-            out.add('PASS', f'Node.js {ver}')
+            out.add('PASS', f'Node.js {ver} (screenshotNode)')
         else:
             out.add('WARN', f'Node.js {ver or "unknown"}', 'screenshots need Node 20+: set screenshotNode in the config')
 

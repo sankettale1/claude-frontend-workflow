@@ -8,7 +8,8 @@ Sites differ: some have `drush twig:lint`, others only Twig Tweak's `drush twig-
 (alias `twig-validate`). This script asks Drush which commands exist and uses the first of:
   twig:lint, twig-tweak:validate, twig-validate
 Runs through `ddev drush` when the project has .ddev, otherwise `drush`. Paths are relative to
-the project root.
+the project root; they are passed to Drush as absolute paths (inside the DDEV container for
+`ddev drush`), because Drush runs from the docroot.
 
 Exit codes: 0 all valid, 1 syntax error found, 2 bad arguments, 3 skipped (no Drush, or no lint
 command on this site). A skip is reported as SKIPPED with the reason, never as a pass.
@@ -66,7 +67,8 @@ def lint(paths, root=None):
                 'twig-tweak:validate). Install the Twig Tweak module to enable it.', 'results': []}
     results = []
     for p in paths:
-        run = subprocess.run(cmd + [command, p], cwd=root, capture_output=True, text=True)
+        target = '/var/www/html/' + Path(p).as_posix() if cmd[0] == 'ddev' else str((root / p).resolve())
+        run = subprocess.run(cmd + [command, target], cwd=root, capture_output=True, text=True)
         output = ANSI.sub('', (run.stdout or '') + (run.stderr or '')).strip()
         lines = [line.strip() for line in output.splitlines() if line.strip()]
         results.append({'path': p, 'ok': run.returncode == 0,

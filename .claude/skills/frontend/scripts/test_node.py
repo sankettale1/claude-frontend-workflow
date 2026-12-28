@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Create or reuse test nodes that render paragraph types, through DDEV drush.
+"""Create or reuse test nodes that render one component each, through DDEV drush.
 
-  test_node.py <type> [<type> ...]           paragraph type(s), e.g. stats_highlight
+A component is a paragraph type (the node holds it in a paragraph field) or a custom block
+type (the node is a Layout Builder page with the block placed as an inline block). The type
+name decides which; --kind forces one when a name is both.
+
+  test_node.py <type> [<type> ...]           paragraph or block type(s), e.g. stats_highlight, banner
   test_node.py --component timeline-component  same, with a component name (dashes ok)
-  test_node.py <type> --set paragraph_view_mode=statement   a variant of the type
+  test_node.py <type> --set paragraph_view_mode=statement   a variant of a paragraph type
+  test_node.py <block> --set view_mode=compact              a view mode of a block type
+  test_node.py <type> --kind block            force paragraph or block
   test_node.py <type> --languages ar          also create translations
   test_node.py <type> --dry-run               show what would happen; change nothing
-  test_node.py --list                         paragraph types the host node accepts
-  test_node.py --all [--languages ar]         one test node per accepted type
+  test_node.py --list                         paragraph and block types that can be rendered
+  test_node.py --all [--languages ar]         one test node per type
 
 A test node is a published node (title "[FE workflow test] <type> [<variant>]") that
-holds one paragraph of the type. Running it again reuses the node, so nothing is
+holds one paragraph or one block of the type, copied from the newest existing one. Running it again reuses the node, so nothing is
 duplicated. Each run also republishes the node, fixes its domain access and creates
 the requested translations. The English URL is registered as the component's test URL
 in .claude/frontend-registry.json (use --no-register to skip).
@@ -19,6 +25,8 @@ Settings come from the optional "testNodes" block in .claude/frontend.config.jso
   "testNodes": {
     "contentType": "hq_complex_page",   host node type (optional: detected if missing)
     "paragraphField": "field_builder",  paragraph reference field on that type
+    "layoutContentType": "component_page",  Layout Builder node type for blocks (optional:
+                                        detected: a generic page type first, then the most used)
     "referenceNode": 672094,            node whose domain access is copied (optional)
     "titlePrefix": "[FE workflow test] ",
     "languages": ["ar"]                 translations to create (optional)
@@ -98,38 +106,51 @@ def settings(root):
         'referenceNode': tn.get('referenceNode'),
         'titlePrefix': tn.get('titlePrefix', DEFAULT_PREFIX),
         'defaultLanguages': tn.get('languages', []),
+        'layoutHost': tn.get('layoutContentType'),
         'localUrl': (cfg.get('localUrl') or '').strip(),
     }
 
 
 def php_run(root, data):
-    return last_json(run_php(root, payload(data) + '\n' + php_body(HERE / 'test_node.php')))
+    code = (payload(data) + '\ntry {\n' + php_body(HERE / 'test_node.php') + '\n}\ncatch (\\Throwable $e) {\n'
+            "  echo json_encode(['error' => $e->getMessage()]) . PHP_EOL;\n}")
+    result = last_json(run_php(root, code))
+    if result.get('error'):
+        fail(result['error'])
+    return result
 
 
 def list_types(root, conf):
-    return php_run(root, {'list': True, 'host': conf['host'], 'titlePrefix': conf['titlePrefix'],
-                          'referenceNode': None, 'set': {}, 'languages': [], 'type': ''})
+    return php_run(root, {'list': True, 'host': conf['host'], 'layoutHost': conf['layoutHost'],
+                          'titlePrefix': conf['titlePrefix'], 'referenceNode': None, 'set': {},
+                          'languages': [], 'type': ''})
 
 
-def ensure_node(root, conf, ptype, sets, languages, dry_run):
+def ensure_node(root, conf, ptype, sets, languages, dry_run, kind=None):
     if not conf['localUrl']:
         fail('localUrl is not set in .claude/frontend.config.json. Set it to the site URL (for DDEV, see `ddev describe`).')
     data = {'list': False, 'dryRun': dry_run, 'type': ptype, 'set': sets, 'host': conf['host'],
+            'layoutHost': conf['layoutHost'], 'kind': kind or '',
             'titlePrefix': conf['titlePrefix'], 'referenceNode': conf['referenceNode'],
             'languages': languages}
     result = php_run(root, data)
     base = conf['localUrl'].rstrip('/')
     if result.get('nid') is not None:
-        result['url'] = '%s/en/node/%d' % (base, result['nid'])
-        result['arUrl'] = ('%s/ar/node/%d' % (base, result['nid']) if 'ar' in languages else '')
+        result['url'] = base + (result.get('path') or '/node/%d' % result['nid'])
+        paths = result.get('paths') or {}
+        result['translationUrls'] = {lang: base + p for lang, p in paths.items()}
+        result['arUrl'] = result['translationUrls'].get('ar', '')
     else:
         result['url'] = result['arUrl'] = ''
-    if not result.get('domainFrom'):
+    if result.get('domainModule') and not result.get('domainFrom'):
         result['warning'] = ('no published node of this type has domain access, so anonymous visitors '
                              'get 403. Set testNodes.referenceNode in .claude/frontend.config.json.')
     if dry_run:
         return result
-    if result.get('source') == 'empty':
+    if result.get('source') == 'empty' and result.get('kind') == 'block':
+        result['warning'] = ('the site has no %s block to copy, so the placed block is empty. Add content '
+                             'to it in Layout Builder (node/%s/layout).' % (ptype, result['nid']))
+    elif result.get('source') == 'empty':
         title = conf.get('titlePrefix', '[FE workflow test] ') + label_for(ptype, sets)
         fill = {'types': [ptype], 'field': result['host']['field'], 'titles': {ptype: title}}
         encoded = base64.b64encode(json.dumps(fill).encode()).decode()
@@ -167,13 +188,14 @@ def describe(result):
     if result.get('dryRun'):
         return '%-40s %s (nid %s)' % (result['type'], result['action'], result.get('nid') or '-')
     extra = ' (filled empty fields)' if result.get('filled') else ''
-    ar = '  ar: ' + result['arUrl'] if result.get('arUrl') else ''
+    ar = ''.join('  %s: %s' % (lang, url) for lang, url in (result.get('translationUrls') or {}).items())
     return '%-40s nid %-8d %-8s %s%s%s' % (result['type'], result['nid'], result['source'], result['url'], ar, extra)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('types', nargs='*', help='paragraph type(s), e.g. stats_highlight')
+    parser.add_argument('types', nargs='*', help='paragraph or block type(s), e.g. stats_highlight')
+    parser.add_argument('--kind', choices=['paragraph', 'block'], help='force paragraph or block')
     parser.add_argument('--component', action='append', default=[], metavar='NAME',
                         help='component name, e.g. timeline-component (same as a paragraph type)')
     parser.add_argument('--set', action='append', default=[], metavar='FIELD=VALUE',
@@ -181,7 +203,7 @@ def main(argv=None):
     parser.add_argument('--languages', default=None, help='comma-separated translations, e.g. ar')
     parser.add_argument('--dry-run', action='store_true', help='show what would happen; write nothing')
     parser.add_argument('--no-register', action='store_true', help='do not record the URL in the registry')
-    parser.add_argument('--list', action='store_true', help='list paragraph types the host accepts')
+    parser.add_argument('--list', action='store_true', help='list the paragraph and block types that can be rendered')
     parser.add_argument('--all', action='store_true', help='one test node per accepted type')
     parser.add_argument('--json', action='store_true', help='print JSON instead of a table')
     args = parser.parse_args(argv)
@@ -193,22 +215,32 @@ def main(argv=None):
 
     if args.list or args.all:
         listing = list_types(root, conf)
-        conf['host'] = listing['host']
+        layout = listing.get('layout') or {}
         if args.list:
             if args.json:
                 print(json.dumps(listing, indent=2))
-            else:
-                print('host: %s.%s' % (listing['host']['bundle'], listing['host']['field']))
+                return 0
+            if listing.get('host'):
+                print('paragraphs, in %s.%s:' % (listing['host']['bundle'], listing['host']['field']))
                 print('\n'.join('  ' + t for t in listing['types']))
+            if layout:
+                print('blocks, placed in a Layout Builder %s page:' % layout['bundle'])
+                print('\n'.join('  ' + t for t in layout['blockTypes']))
+            if not listing.get('host') and not layout:
+                print('no paragraph field and no Layout Builder page type: test pages cannot be created here')
             return 0
-        types, sets = listing['types'], {}
+        kinds = {t: 'paragraph' for t in listing['types']}
+        if not args.kind or args.kind == 'block':
+            kinds.update({t: 'block' for t in layout.get('blockTypes', []) if t not in kinds or args.kind == 'block'})
+        if args.kind == 'paragraph':
+            kinds = {t: k for t, k in kinds.items() if k == 'paragraph'}
+        types, sets = list(kinds), {}
     else:
         names = list(args.types) + [normalise_component(c) for c in args.component]
         if not names:
-            parser.error('give a paragraph type or --component NAME, or use --list / --all')
+            parser.error('give a paragraph or block type, or --component NAME, or use --list / --all')
         types, sets = names, parse_sets(args.set)
-        if not conf['host']:
-            conf['host'] = list_types(root, conf)['host']
+        kinds = {t: args.kind for t in types}
 
     for ptype in types:
         if not TYPE_RE.match(ptype):
@@ -216,7 +248,7 @@ def main(argv=None):
 
     results = []
     for ptype in types:
-        result = ensure_node(root, conf, ptype, sets, languages, args.dry_run)
+        result = ensure_node(root, conf, ptype, sets, languages, args.dry_run, kinds.get(ptype))
         if not args.dry_run and not args.no_register and result.get('url'):
             try:
                 result['registeredAs'] = register(root, ptype, sets, result)

@@ -87,18 +87,19 @@ overwrites it afterwards. These keys are read by the tools:
 | `theme.path` | Everything that reads the theme | Relative to the project root |
 | `theme.name` | Reports | Theme machine name |
 | `otherThemes` | Review scope | Other custom themes |
-| `localUrl` | Browser checks, test pages | Site address. Empty means those checks cannot run |
+| `localUrl` | Browser checks, test pages | Site address, from `ddev describe` (keeps a custom router port). Empty means those checks cannot run |
 | `build` | Build mode | `{ "command", "cwd", "node" }` |
 | `compiled` | Build detection | Source and output pairs for Sass and JS |
 | `rtl` | Build and review | Whether RTL twins exist |
-| `screenshotNode` | Browser checks | Node 20+ binary. Node 16 fails |
+| `screenshotNode` | Browser checks, `--verify` | Node 20+ binary (newest nvm Node 20+ on install). Node 16 fails |
 | `screenshotChrome` | Browser checks | Optional path to Chrome |
-| `testNodes` | `test_node.py` | `contentType`, `paragraphField`, `referenceNode`, `titlePrefix`, `languages` |
+| `testNodes` | `test_node.py` | `contentType`, `paragraphField`, `layoutContentType`, `referenceNode`, `titlePrefix`, `languages` |
 | `reportsDir` | Reports | Where review folders go |
 | `componentDocs` | Component docs | Defaults to `<theme>/docs/components` |
 | `reviewRoots` | Review scope | Directories the reviewers may read |
 | `protectedPaths`, `askPaths` | Guard hooks | Paths that are blocked or need approval |
 | `reviewGate` | Stop hook | `block` or `warn` |
+| `baseBranch` | `changed_files.py`, `fe_scan.py --base auto` | Branch the work starts from. Without it, the closest of the upstream, `main`, `master`, `develop` (fewest commits to `HEAD`) |
 | `cacheClear` | After changes | Command to clear Drupal cache |
 
 Rules:
@@ -107,10 +108,23 @@ Rules:
 
 ## 5. Test pages
 
-A test page is a published node titled `<titlePrefix><label>`, holding one paragraph.
-The label is the paragraph type plus any `--set` values.
+A test page is a published node titled `<titlePrefix><label>`, holding one paragraph or one
+inline block. The label is the type plus any `--set` values.
 
-**Type resolution.** `test_node.py` takes paragraph types, not component names.
+**Kinds.** `test_node.php` decides from the type name (or `--kind`):
+- **paragraph**: a node type with a paragraph field that accepts the type (the field accepting
+  the most types wins, or `testNodes.contentType`/`paragraphField`). The newest paragraph of the
+  type is duplicated (Paragraphs duplicates nested paragraphs).
+- **block**: a custom block type, placed on a node type whose default display allows Layout
+  Builder overrides (`testNodes.layoutContentType`, else a generic page type by name, else the
+  type with the most custom layouts). The newest block of the type is duplicated, its nested
+  paragraphs are duplicated explicitly (Drupal before 10.2 does not), and it is placed as an
+  inline block in a one-column section. The node is saved before the layout is added, as in the
+  Layout Builder UI, so `inline_block_usage` links the block to the node.
+
+URLs come from Drupal (`toUrl()`), so language prefixes and aliases are right for each site.
+
+**Type resolution.** `test_node.py` takes paragraph or block types, not component names.
 `--component NAME` is a shortcut that turns the name into a type. It works only when the
 component name is also a paragraph type. A component that is a view mode of another paragraph
 must use that paragraph type plus `--set paragraph_view_mode=<mode>`.
@@ -123,9 +137,10 @@ python3 .claude/skills/frontend/scripts/component_registry.py test-url colour-il
   --set https://<site>/en/node/<nid> --nid <nid>
 ```
 
-**Validation.** Before anything is saved, `test_node.php` checks that the paragraph type is in
-the host field's accepted types. If not, it fails and lists the accepted types. This check runs
-in `--dry-run` too.
+**Validation.** Before anything is saved, `test_node.php` checks that the type is a paragraph
+type some paragraph field accepts, or a block type with a Layout Builder page type to place it
+on. If not, it fails and lists both. This check runs in `--dry-run` too. Errors are returned as
+JSON from a `try`/`catch` around the script, so Drush log noise never hides them.
 
 **Reuse.** A run looks for an existing node with the exact title and reuses it. It never
 creates a second node with the same title.
@@ -218,12 +233,22 @@ Code style for scripts:
 
 ## 11. Known limitations
 
-- `--component` works only when the component name is also a paragraph type. Use the explicit
+- `--component` works only when the component name is also a paragraph or block type. Use the explicit
   form for view modes (section 5).
 - Figma Build, Compare and Fix need a token that can read the file. A 403 from the API means the
   token is invalid or its account cannot see the file. A 403 from the MCP alone usually means an
   old key in `.mcp.json`; `figma_fetch.py` then works with `FIGMA_API_KEY`.
 - The Twig syntax check depends on the site having `twig:lint` or Twig Tweak.
 - LCP is measured without throttling, so it shows change, not real-user speed.
-- Only one Drupal project has been run end to end. Other layouts are covered by detection tests
-  only.
+- Detection asks the running DDEV site for its default theme. With DDEV stopped it falls back to
+  the theme with the most templates, which can be wrong in a multisite codebase: check
+  `theme.path` after install.
+- Test pages pick a host type automatically (section 5). If it is not a neutral page type on
+  your site, set `testNodes.contentType` (paragraphs) or `testNodes.layoutContentType` (blocks).
+- Theme detection: with DDEV running, the theme is the default theme when it (or its base
+  theme) renders the home page, else the theme the home page loads assets from (Domain sites
+  can serve a theme other than the default). Review scope is the enabled custom themes and
+  modules. With DDEV stopped, detection falls back to file scoring and all custom folders.
+- Run end to end on Global.Upstream (Drupal 10, paragraphs, legacy theme, Domain, Arabic) and on
+  nicotinell-uk (Drupal 9 Acquia multisite with 50 themes, Layout Builder blocks, a child theme,
+  a custom DDEV port, no Domain, no language prefix).

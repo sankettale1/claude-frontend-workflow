@@ -106,6 +106,27 @@ committed.
 The three new scripts and `run_summary.py` are in `REQUIRED_SCRIPTS`, so `--verify` reports them
 when missing.
 
+## 3c. Second project: nicotinell-uk (Drupal 9, Acquia multisite, Layout Builder)
+
+Installing on a second, very different project found these workflow problems. All are fixed and
+tested; the project's own files were not changed.
+
+| Problem | Fix |
+|---|---|
+| Wrong theme picked from 50 themes; on Global.Upstream the default theme (`unw_theme`) is not the one served (`hq`) | With DDEV running: the default theme when it or its base theme renders the home page, else the theme the home page loads assets from |
+| Site address without the DDEV router port (`:8444`) | Address from `ddev describe`, port kept; config fallback reads the port too |
+| Build folders `assets/scss` → `css`, `assets/js` → `js` not detected | Added |
+| Review scope and component lookup covered every site's themes and modules | Enabled custom themes and modules only (from Drupal) |
+| "Changed files" compared with `main` (21,343 files) on a branch cut from `test-10` | `baseBranch` setting; without it, the closest of upstream, main, master, develop |
+| Twig check: "not readable" (Drush runs from the docroot) | Absolute paths |
+| `--verify` ignored `screenshotNode` | Checks the configured Node |
+| Test pages: paragraph only; `/en` and `en` hardcoded; false domain warning; noisy errors | Layout Builder blocks supported (inline block on a generic page type, nested paragraphs copied, node saved before the layout so usage is tracked); URLs from Drupal; warning only with Domain; errors as clean JSON |
+| Scoped accessibility listed page elements in the component row | `scopeTargets` keeps the component's own elements |
+
+Found while testing the block copy: the first version shared the copied block's nested paragraph
+with the original block and moved its parent. The local data was repaired (paragraph restored to
+its block on the same revision; the test block and node removed) before the fix was made.
+
 ## 4. Backward compatibility
 
 | Situation | Behaviour |
@@ -147,7 +168,7 @@ correctly reports them; its own pass does not depend on them.
 - Without Pillow, screenshot regression is byte-exact and `visual_diff.py` is skipped.
 - The Twig syntax check needs `twig:lint` or Twig Tweak on the site.
 - Test pages live in the local database; CI cannot create them without a running site.
-- Only one Drupal project has been tested.
+- Two Drupal projects tested: Global.Upstream (paragraphs, Domain, Arabic) and nicotinell-uk (Layout Builder, multisite). See section 3c.
 
 ## 8. Files changed
 

@@ -66,7 +66,11 @@ async function axeRun(scope) {
       targets: v.nodes.slice(0, 25).map((n) => n.target.join(' ')),
       summary: ((v.nodes[0] && v.nodes[0].failureSummary) || '').slice(0, 300),
     };
-    if (scope) out.scopeNodes = v.nodes.filter(inside).length;
+    if (scope) {
+      const within = v.nodes.filter(inside);
+      out.scopeNodes = within.length;
+      out.scopeTargets = within.slice(0, 25).map((n) => n.target.join(' '));
+    }
     return out;
   });
   let scopeFound = null;

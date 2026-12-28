@@ -1,426 +1,337 @@
 # Claude Frontend Workflow
 
-One command, **`/frontend`**, for frontend work on a component in a Drupal project. It checks
-the component for **coding standards**, **accessibility** and **performance**, takes
-**screenshots** at three widths, tests **interactions**, creates a **test page** to look at
-the component on, and writes a **documentation** page. It works with legacy themes and SDC themes.
+**`/frontend`** is one command in Claude Code that checks your frontend work on a Drupal site.
 
-It runs inside Claude Code. Every script it runs is a plain file you can read.
+Give it a component name and it will:
+
+- review the code for **coding standards**, **accessibility** and **performance**
+- create a **test page** that shows the component on its own
+- open that page in Chrome and take **screenshots** at mobile, tablet and desktop width
+- run **accessibility** and **speed** checks in the browser, and test **tabs, carousels and accordions**
+- compare the result with the **Figma** design, if you give it a Figma link
+- write a **report** and a **documentation page** for the component
+
+It never commits, pushes or deletes your work. You review and commit yourself.
 
 ---
 
 ## Contents
 
-1. [What you get](#1-what-you-get)
-2. [Requirements](#2-requirements)
-3. [Install](#3-install)
-4. [Configure your project](#4-configure-your-project)
-5. [Your first run](#5-your-first-run)
-6. [Commands](#6-commands)
-7. [Test pages](#7-test-pages)
-8. [Reading the report](#8-reading-the-report)
-9. [Accessibility and known issues](#9-accessibility-and-known-issues)
-10. [Interactions, screenshots and performance](#10-interactions-screenshots-and-performance)
-11. [Component documentation](#11-component-documentation)
-12. [Troubleshooting](#12-troubleshooting)
-13. [Limitations](#13-limitations)
-14. [For maintainers](#14-for-maintainers)
+1. [Which projects it works with](#1-which-projects-it-works-with)
+2. [Set it up](#2-set-it-up)
+3. [Check the settings](#3-check-the-settings)
+4. [Use it](#4-use-it)
+5. [Test pages](#5-test-pages)
+6. [Figma](#6-figma)
+7. [Read the results](#7-read-the-results)
+8. [Accepted accessibility problems](#8-accepted-accessibility-problems)
+9. [Update or remove](#9-update-or-remove)
+10. [Problems and fixes](#10-problems-and-fixes)
+11. [Limits](#11-limits)
+12. [For maintainers](#12-for-maintainers)
 
 ---
 
-## 1. What you get
+## 1. Which projects it works with
 
-| You ask for | You get |
+It looks at your project and adapts. You do not need to change your project to use it.
+
+| Your project has | It handles it |
 |---|---|
-| `/frontend <component>` | A standards, accessibility and performance review, in one report |
-| `/frontend <component> --url <page>` | The same, plus screenshots and browser checks on that page |
-| `/frontend build <figma-url>` | A new component built from a Figma design, with your approval at each step |
-| `/frontend fix` | Safe fixes from the last report; you approve anything that changes the design |
-| A test page for a component | `test_node.py`: a page that shows one component, created once and reused |
-| Component documentation | A folder per component: screenshots, results and history |
-
-The workflow never commits, pushes or deletes your work. You review the changes and commit them yourself.
+| Drupal 9, 10 or 11 | Yes |
+| Docroot named `web`, `docroot`, `html`, `public`, or none | Found automatically |
+| A legacy theme (Twig templates + Sass) or SDC components | Follows whichever your theme uses |
+| A child theme and a base theme | Uses the theme the site really shows, plus its base theme |
+| Many sites and themes in one codebase (multisite) | Reviews only the themes and modules this site has enabled |
+| Pages built with **Paragraphs** | Test pages hold one paragraph |
+| Pages built with **Layout Builder** blocks | Test pages hold one block, placed like an editor would |
+| DDEV on a custom port (for example `:8444`) | Picked up from DDEV |
+| A team branch that is not `main` (for example `test-10`) | Set it once in the settings |
 
 ---
 
-## 2. Requirements
+## 2. Set it up
 
-| You need | Why | Check |
+Do this once per project. It takes a few minutes.
+
+**What you need on your computer**
+
+| Tool | Check with | Notes |
 |---|---|---|
-| Claude Code | Runs `/frontend` | `claude --version` |
-| Python 3.8 or newer | Runs the scripts | `python3 --version` |
-| git | Finds the lines you changed | `git --version` |
-| Node.js 20 or newer | Screenshots and browser checks | `node --version` |
-| Google Chrome | The browser for the checks | `google-chrome --version` |
-| DDEV (or another local site) | Test pages and browser checks | `ddev describe` |
-| Figma access token (optional) | Only for Figma builds | see [Figma builds](#figma-builds) |
+| Claude Code | `claude --version` | |
+| Python 3.8 or newer | `python3 --version` | |
+| git | `git --version` | |
+| Node.js 20 or newer | `node --version` | Only for screenshots and browser checks. With nvm, it is found even if your default Node is older |
+| Google Chrome | `google-chrome --version` | |
+| DDEV | `ddev describe` | Your site must be running for test pages and browser checks |
 
-Nothing is installed globally. The scripts use only Python's standard library. The browser tools
-(Playwright and axe-core) are installed into the workflow folder inside your project.
-
----
-
-## 3. Install
-
-### First install
+**Steps**
 
 ```bash
+# 1. Get the workflow (once per computer)
 git clone https://github.com/sankettale1/claude-frontend-workflow.git
 cd claude-frontend-workflow
 
-./install.sh /path/to/your/project                  # 1. copy the workflow into the project
-./install.sh /path/to/your/project --verify         # 2. check the install
-npm --prefix /path/to/your/project/.claude/skills/frontend/scripts install   # 3. browser tools (Node 20+)
-```
+# 2. Start your site, so the installer can ask it which theme and modules it uses
+cd /path/to/your/project && ddev start && cd -
 
-Then open `.claude/frontend.config.json` in your project and check it (section 4).
+# 3. Install into your project
+./install.sh /path/to/your/project
 
-To see what would be added without changing anything:
+# 4. Install the browser tools
+npm --prefix /path/to/your/project/.claude/skills/frontend/scripts install
 
-```bash
-./install.sh /path/to/your/project --dry-run
-```
-
-### Update an existing install
-
-```bash
-./install.sh /path/to/your/project --force
+# 5. Check everything
 ./install.sh /path/to/your/project --verify
 ```
 
-`--force` replaces the workflow's own files. It keeps everything that belongs to your project:
+Every line of the check says `PASS`, `WARN`, `FAIL` or `SKIPPED`. Fix any `FAIL`. A `WARN` is
+optional. Then restart Claude Code in your project.
 
-| Kept, never overwritten | Notes |
-|---|---|
-| `.claude/frontend.config.json` | Your settings |
-| `.claude/frontend-registry.json` | Your component records and test URLs |
-| `.claude/frontend-known-issues.json` | Your known issues |
-| Review reports and component docs | Your history |
-| `.claude/settings.json` | Hooks are added if missing; the original is kept as a backup |
+Want to see what would be added first? Run `./install.sh /path/to/your/project --dry-run`.
+Nothing is written.
 
-Files the workflow no longer ships are **listed, not deleted**. Do not edit the workflow's own
-files (under `.claude/skills/frontend/`) by hand, because `--force` replaces them. Put your
-project settings in `frontend.config.json`.
-
-### What the installer checks
-
-- It stops before writing anything if `.claude/settings.json` is not valid JSON.
-- It warns if git is missing, or if Node is older than 20.
-- It detects your theme and writes `frontend.config.json` the first time.
-- It never copies Python cache files into your project.
-
-### Check an install
-
-```bash
-./install.sh /path/to/your/project --verify
-```
-
-Each line is `PASS`, `WARN`, `FAIL` or `SKIPPED`. Fix every `FAIL`. A `WARN` is optional, for
-example no test page yet, or Node older than 20.
+The workflow is added in a `.claude/` folder in your project. Your own files are not changed.
 
 ---
 
-## 4. Configure your project
+## 3. Check the settings
 
-The installer fills in `.claude/frontend.config.json`. Check these values first:
+The installer writes `.claude/frontend.config.json`. Open it and check these:
 
 | Setting | What it is | Example |
 |---|---|---|
-| `theme.path` | The theme you build in | `"web/themes/custom/mytheme"` |
-| `localUrl` | Your local site address. **Required** for test pages and browser checks | `"https://mysite.ddev.site"` |
-| `build` | How to build the theme | `{ "command": "npm run build", "cwd": "web/themes/custom/mytheme" }` |
-| `screenshotNode` | Node 20+ binary for the browser checks | `"~/.nvm/versions/node/v22.9.0/bin/node"` |
-| `screenshotChrome` | Chrome binary (optional) | `"/usr/bin/google-chrome"` |
-| `reviewGate` | `block` or `warn` at the end of a session | `"block"` |
+| `theme.path` | The theme you work in | `"docroot/themes/custom/mytheme"` |
+| `localUrl` | Your local site address | `"https://mysite.ddev.site:8444"` |
+| `screenshotNode` | Node 20+ used for screenshots | `"~/.nvm/versions/node/v22.9.0/bin/node"` |
+| `baseBranch` | *(optional)* The branch your team works from, if it is not `main`, `master` or `develop` | `"origin/test-10"` |
+| `testNodes` | *(optional)* Which content type to use for test pages. See [Test pages](#5-test-pages) | |
+| `reviewGate` | `block` or `warn` at the end of a Claude session | `"block"` |
 
-### Test pages (optional, recommended)
+If the theme is wrong, the site was probably not running during install. Fix `theme.path` by
+hand, or start the site and install again with `--force`.
 
-The workflow finds the content type that holds your paragraphs automatically. To pin it, add:
+---
+
+## 4. Use it
+
+Type these in Claude Code, inside your project:
+
+| Command | What it does |
+|---|---|
+| `/frontend banner` | Reviews the `banner` component. Adds screenshots and browser checks if it has a test page |
+| `/frontend banner --url <page>` | The same, on a page you choose |
+| `/frontend banner <figma-link> --url <page>` | Also compares the page with the Figma design |
+| `/frontend build <figma-link>` | Builds a new component from Figma. You approve each step |
+| `/frontend review --changed` | Reviews only what you changed on your branch |
+| `/frontend audit <url>` | Checks any page |
+| `/frontend fix` | Fixes the safe problems from the last report. Asks before any design change |
+
+**A typical first run**
+
+```bash
+ddev start
+python3 .claude/skills/frontend/scripts/test_node.py banner    # make a test page (once)
+```
+
+Then in Claude Code: `/frontend banner`. It finds the test page by itself.
+
+---
+
+## 5. Test pages
+
+A test page is a page on your local site that shows **one component on its own**, so the
+screenshots and checks are about that component. Its title starts with `[FE workflow test]`.
+
+```bash
+python3 .claude/skills/frontend/scripts/test_node.py --list          # what you can make pages for
+python3 .claude/skills/frontend/scripts/test_node.py banner          # make or reuse a page
+python3 .claude/skills/frontend/scripts/test_node.py banner --dry-run # show what would happen, change nothing
+```
+
+**How it works**
+
+- You give the machine name of a **paragraph type** or a **custom block type**. It works out which one it is.
+- **Paragraphs:** the page holds one paragraph, in the content type whose paragraph field accepts it.
+- **Layout Builder blocks:** the page uses a content type that allows custom layouts (a general
+  page type such as `component_page` is preferred), and the block is placed on it like an editor would.
+- The content is **copied** from the newest existing paragraph or block of that type, including
+  anything nested inside it. Your real content is never shared or changed.
+- If there is nothing to copy, a paragraph gets sample text; a block is left empty and you are told
+  to add content in Layout Builder.
+- Running it again **reuses** the same page. It never makes duplicates.
+- The page address comes from Drupal, so language prefixes like `/en/` are right for your site.
+
+**Variants.** If your component is a view mode of another type, give the type and the view mode:
+
+```bash
+python3 .claude/skills/frontend/scripts/test_node.py strategic_cards --set paragraph_view_mode=colour_illustration_card
+python3 .claude/skills/frontend/scripts/test_node.py banner --set view_mode=compact      # a block view mode
+```
+
+If a name is both a paragraph type and a block type, add `--kind block` or `--kind paragraph`.
+
+**Choosing the content type yourself** (optional), in `frontend.config.json`:
 
 ```json
 "testNodes": {
-  "contentType": "hq_complex_page",
-  "paragraphField": "field_builder",
-  "referenceNode": 672094,
-  "titlePrefix": "[FE workflow test] ",
+  "contentType": "landing_page",
+  "paragraphField": "field_body",
+  "layoutContentType": "component_page",
   "languages": ["ar"]
 }
 ```
 
-- `referenceNode` is a published page. Its access settings (for example, which domain can see
-  it) are copied to the test pages.
-- `languages` adds a translation to each test page.
+`contentType` and `paragraphField` are for paragraphs, `layoutContentType` is for blocks, and
+`languages` adds translations. On sites with the Domain module, add `"referenceNode": <nid>` (a
+published page) so the test pages get the same domain access.
 
-### Known accessibility issues (optional)
-
-Only needed if your site has accessibility problems you have accepted for now. Create
-`.claude/frontend-known-issues.json`. Section 9 explains the format, and the repo includes an
-example (`frontend-known-issues.example.json`).
+Test pages live only in your local database. Delete them in the Drupal admin when you no longer need them.
 
 ---
 
-## 5. Your first run
+## 6. Figma
 
-This example uses a component called `accordion`. Your site must be running.
+1. Create a Figma personal access token and put it in your shell before starting Claude Code:
+   `export FIGMA_API_KEY=...` (add it to `~/.bashrc` to keep it). **Never put the token in a file
+   inside the project.**
+2. Run `/frontend build <figma-link>`, or `/frontend <component> <figma-link> --url <page>` to compare.
 
-```bash
-ddev start                                                                   # start the site
-python3 .claude/skills/frontend/scripts/test_node.py --component accordion   # create a test page
-/frontend accordion                                                          # review, checks, docs
-```
+If the Figma connection in Claude Code (`/mcp`) is missing or refused, the workflow downloads the
+design straight from Figma with the same token.
 
-`/frontend accordion` finds the test page's URL in the registry automatically. To use another
-page, add `--url <page>`.
-
-Each run writes a folder, `<reportsDir>/accordion-<date>/`, containing:
-
-- `report.md`: the findings, to read
-- `checks.json`: browser results (accessibility, errors, load times)
-- `interactions.json`: interaction results
-- `summary.md`: one table with a status for every check
+The comparison puts the Figma image and a screenshot of the component side by side, marks the
+pixels that differ, and gives a percentage. A few percent is normal when the site font is
+different from the design font.
 
 ---
 
-## 6. Commands
+## 7. Read the results
 
-### `/frontend`
-
-| Command | What it does |
-|---|---|
-| `/frontend <component>` | Reviews the component (standards, accessibility, performance). Runs the browser checks if it has a page URL |
-| `/frontend <component> --url <page>` | The same, on that page |
-| `/frontend <component> <figma-url> --url <page>` | Also compares the rendered page with the Figma design |
-| `/frontend build <figma-url>` | Builds a new component from Figma, with your approval at each step |
-| `/frontend fix` | Applies the safe fixes from the last report; asks before any design change |
-| `/frontend review --changed` | Reviews only the lines you changed on this branch |
-| `/frontend audit <url>` | Checks a live page |
-
-The page URL is chosen in this order: the `--url` you pass, then the test page registered for the
-component, then none. With no URL the browser checks are skipped, and the report says why.
-
-### Test pages
-
-```bash
-python3 .claude/skills/frontend/scripts/test_node.py --component accordion      # create or reuse
-python3 .claude/skills/frontend/scripts/test_node.py stats_highlight --dry-run  # show, change nothing
-python3 .claude/skills/frontend/scripts/test_node.py --list                     # types you can use
-python3 .claude/skills/frontend/scripts/test_node.py --all                      # one page per type
-python3 .claude/skills/frontend/scripts/test_node.py full_width_banner --set <field>=<value>
-```
-
-- Running it again **reuses** the page. It never creates a duplicate.
-- `--dry-run` shows what would happen and changes nothing.
-- `--no-register` keeps the page's URL out of the registry.
-- `--component NAME` works only when the component's name is also a paragraph type. Some
-  components are a view mode of another paragraph. For those, give the paragraph type and the
-  view mode, then point the component at the page:
-
-```bash
-python3 .claude/skills/frontend/scripts/test_node.py strategic_cards --set paragraph_view_mode=colour_illustration_card
-python3 .claude/skills/frontend/scripts/component_registry.py test-url colour-illustration-cards --set <url> --nid <nid>
-```
-
-- The tool checks the paragraph type before it saves anything. If the type is not accepted by
-  the page, it stops and lists the accepted types.
-
-### Registry
-
-```bash
-python3 .claude/skills/frontend/scripts/component_registry.py list
-python3 .claude/skills/frontend/scripts/component_registry.py test-url accordion
-python3 .claude/skills/frontend/scripts/component_registry.py test-url accordion --set <url> --nid <id>
-```
-
-The registry (`.claude/frontend-registry.json`) keeps each component's Figma link, files and test
-URL. Older registry entries without a test URL still work.
-
-### Figma builds
-
-1. Export your Figma token as `FIGMA_API_KEY` in the shell that starts Claude Code. Never put
-   the token in a file in the project (`.mcp.json` included).
-2. Check that `framelink-figma-mcp` is connected (type `/mcp`). If it is not, or it returns 403,
-   the workflow fetches the design from the Figma API directly with the same token:
-   ```bash
-   python3 .claude/skills/frontend/scripts/figma_fetch.py "<figma-url>" --out <folder>
-   ```
-   This writes `node.json`, `summary.json` (colours, fonts, texts) and `figma-<width>.png`.
-3. Run `/frontend build <figma-url>`. You approve the plan, the spec, the changes to existing
-   files, and the build, one step at a time.
-
-Visual QA measures the difference between Figma and the page with `visual_diff.py`. It compares a
-screenshot of the component alone (taken when `--scope` is given) with the Figma PNG, puts
-transparent Figma backgrounds on white, finds the alignment itself, and writes a side-by-side
-image, a diff image and the share of changed pixels. A few percent is normal when the site font
-differs from the design font.
-
----
-
-## 7. Test pages
-
-A test page shows one component on its own, so the browser checks have something to look at.
-It is a published page titled `[FE workflow test] <type>`.
-
-Requirements: DDEV running, and `localUrl` set in the config.
-
-If the paragraph type has no content on the site, the script fills it with sample text, links and
-values, so the component renders.
-
----
-
-## 8. Reading the report
-
-`summary.md` gives each check one of these statuses:
+Each run makes a folder, `<reportsDir>/<component>-<date>/`. Start with **`summary.md`**: one line
+per check.
 
 | Status | Meaning |
 |---|---|
-| **PASS** | The check passed |
-| **FAIL** | The check found a problem |
-| **WARN** | Worth a look; not a failure |
-| **SKIPPED** | Not run. The reason is given |
-| **NEW** | An accessibility problem that is not in your known-issues list |
-| **KNOWN** | An accepted problem, listed with its note. It is still shown |
-| **GREW** | A known problem that now affects more elements than accepted |
+| **PASS** | Fine |
+| **FAIL** | A problem to fix |
+| **WARN** | Worth a look, not a failure |
+| **SKIPPED** | Could not run here. The reason is given |
+| **KNOWN** | An accessibility problem your team has accepted (see section 8) |
+| **NEW / GREW** | An accessibility problem that is new, or affects more elements than accepted |
 
-Each row also says what kind of problem it is:
+Each line also says **whose problem it is**:
 
 | Type | Meaning | What to do |
 |---|---|---|
 | component defect | The component is wrong | Fix the component |
-| workflow failure | A check did not produce its result | Report it to the workflow owner |
-| environment | Could not run here (no page, no browser, site not started) | Fix the environment, then run again |
-| known issue | An accepted problem for this project | Nothing now; it is tracked in the note |
+| outside component | A problem elsewhere on the page (header, footer, breadcrumb) | Not this component's fault; fix it separately |
+| environment | The check could not run (site stopped, no browser) | Fix the setup and run again |
+| known issue | Accepted by your team | Nothing now |
+| workflow failure | The workflow itself failed | Tell the workflow owner |
 
-A `FAIL` is never shown as `KNOWN`.
+Other files in the folder: `report.md` (code review findings), `checks.json` (browser results,
+including which elements failed) and `interactions.json` (tabs, carousels, accordions).
+
+The component also gets a documentation page, `<componentDocs>/<component>/README.md`, with its
+files, screenshots and history. It is generated; don't edit it by hand.
+
+**Screenshots** are kept as `mobile.png`, `tablet.png` and `desktop.png`. The first run is the
+baseline. If a later run looks different, you are asked whether to accept it:
+`python3 .claude/skills/frontend/scripts/regression.py <component> --accept`.
 
 ---
 
-## 9. Accessibility and known issues
+## 8. Accepted accessibility problems
 
-Every run checks the page with automated accessibility rules (axe-core) at each width.
-
-Some problems belong to the whole site, not to one component. Record them in
-`.claude/frontend-known-issues.json` so they stop blocking every component report:
+Some problems belong to the whole site and can't be fixed now. List them in
+`.claude/frontend-known-issues.json`, with a reason, so they show as KNOWN instead of failing
+every report:
 
 ```json
 {
   "accessibility": [
-    {
-      "rule": "color-contrast",
-      "note": "Text contrast below 4.5:1 from the theme palette. Owner: <name>. Ticket: <id>.",
-      "maxNodes": 9,
-      "recorded": "2026-12-24"
-    }
+    { "rule": "color-contrast", "note": "Brand colours below 4.5:1. Owner: design team. Ticket: ABC-12.", "maxNodes": 9 }
   ]
 }
 ```
 
-- `rule` is the axe rule name. `note` is required and should say why, and who owns it.
-- `maxNodes` (optional) is the most elements allowed to fail. More than that is reported as **GREW**.
-- `components` (optional) limits the entry to the listed components.
-- A known problem is still listed in every report. It is never hidden.
-- A file that cannot be read stops the report. It is never ignored.
-
-Check the file with `python3 .claude/skills/frontend/scripts/known_issues.py list`.
+- `rule` is the axe rule name, from the report. `note` is required.
+- `maxNodes` (optional): if more elements fail than this, it shows as **GREW**.
+- Accepted problems are still listed in every report. They are never hidden.
+- A starting example is in `frontend-known-issues.example.json` in this repository.
 
 ---
 
-## 10. Interactions, screenshots and performance
+## 9. Update or remove
 
-**Interactions** are tested at 390, 768 and 1440 px:
-
-| Component | What is tested |
-|---|---|
-| Timeline (date tabs) | Clicking a tab shows its panel; arrow keys move between tabs |
-| Resource carousel | Next and previous move the slides, and back again |
-| Accordion | Before any click, `aria-expanded` matches the open state; opening and closing both work |
-
-A component the page does not have is not reported. One that is on the page but cannot be
-tested (for example, a carousel with nothing to scroll) is **SKIPPED**, with the reason.
-
-**Screenshots** are three final images per component: `mobile.png`, `tablet.png` and
-`desktop.png`. Each run replaces the old ones. The first run sets the baseline. Later changes
-are reported, and you decide whether to accept them:
+**Update** (when the workflow repository has a new version):
 
 ```bash
-python3 .claude/skills/frontend/scripts/regression.py accordion           # compare
-python3 .claude/skills/frontend/scripts/regression.py accordion --accept  # accept as the new baseline
+cd claude-frontend-workflow && git pull
+./install.sh /path/to/your/project --force
+./install.sh /path/to/your/project --verify
 ```
 
-**Performance** is measured as Largest Contentful Paint (LCP). Each width is loaded three times.
-The report shows every load and the average, so one slow load is visible.
+An update replaces only the workflow's own files. It **keeps** your settings, components list,
+accepted problems, reports and documentation. Don't edit files under `.claude/skills/frontend/`
+by hand, because an update replaces them.
+
+**Remove:** delete `.claude/skills/frontend/`, `.claude/agents/fe-*.md` and the workflow's
+`.claude/hooks/*.py` files, then remove its hook entries from `.claude/settings.json` (or restore
+`settings.json.bak`).
 
 ---
 
-## 11. Component documentation
+## 10. Problems and fixes
 
-Each component gets a folder, `<componentDocs>/<component>/`, containing:
-
-- `README.md`: what the component is, its files, screenshots, regression status, review results and history
-- `screenshots/`: the three final images
-
-The README is generated. Do not edit it by hand. Change the registry or run the workflow again.
-
----
-
-## 12. Troubleshooting
-
-| Problem | What to do |
+| You see | Do this |
 |---|---|
-| `--verify` shows FAIL for scripts | Run `./install.sh <project> --force` |
-| `--verify` shows FAIL for `theme.path` | Set it to your theme folder in `frontend.config.json` |
-| `localUrl` is empty | Set it to your site address. For DDEV, run `ddev describe` |
-| Test page: "DDEV (or drush) was not found" | Start the site with `ddev start` in the project |
-| Browser checks: "need Node 20 or newer" | Set `screenshotNode` to a Node 20+ binary |
-| Browser checks: "need their packages" | Run `npm --prefix .claude/skills/frontend/scripts install` |
-| Browser checks: "Could not load" | The site is not running, or the URL is wrong |
-| `frontend-registry.json` is not valid JSON | Fix or move the file. The tools refuse to overwrite it |
-| `/frontend` skips the browser checks | No page URL. Pass `--url`, or run `test_node.py --component <name>` |
-| Test page: "is not accepted by" | The paragraph type is not one the page accepts. Use the type and `--set paragraph_view_mode=<mode>` (see Test pages) |
-| Test page: the title shows, but no component | The test paragraph is empty or of the wrong type. Run `test_node.py` again after the fix; check the page in a browser |
-| The console shows 404 errors | Open `checks.json` and read `httpErrors`, which lists each URL |
-| An interaction check fails | Try the control in a browser. `interactions.json` lists each step |
-| LCP varies between loads | The first load is often a cold cache. Use the average |
-| Hooks do not run | Open Claude Code in the project folder. Run `/hooks` to see them |
-| Screenshots differ with no design change | Fonts or the browser changed. Use one Chrome version |
+| `--verify` says FAIL for scripts | `./install.sh <project> --force` |
+| Wrong theme in `frontend.config.json` | Start the site and reinstall with `--force`, or set `theme.path` by hand |
+| `localUrl` is empty or has no port | Set it to the address from `ddev describe` |
+| "need Node 20 or newer" | Install Node 20+ (for example with nvm) and set `screenshotNode` |
+| "need their packages" | `npm --prefix .claude/skills/frontend/scripts install` |
+| "Could not load" the page | Start the site (`ddev start`) or check the address |
+| Browser checks were skipped | There is no test page. Run `test_node.py <type>`, or pass `--url` |
+| Test page: "is not a paragraph type … nor a custom block type" | Run `test_node.py --list` to see the names you can use |
+| Test page shows the title but no component | Nothing to copy for a block type: add content to it in Layout Builder |
+| Test page gives "403" (Domain sites) | Set `testNodes.referenceNode` to a published page |
+| "Changed files" lists thousands of files | Set `baseBranch` to your team branch, for example `"origin/test-10"` |
+| Twig check SKIPPED | The site has no Twig lint command. Install the Twig Tweak module to enable it |
+| Figma: 403 | The token is wrong, or its Figma account can't open the file |
+| Screenshots differ with no design change | Fonts or Chrome changed. Look at the images, then accept or fix |
+| The report says FAIL for the header or footer | Look at the type: "outside component" is not this component's problem |
 
 ---
 
-## 13. Limitations
+## 11. Limits
 
-- **Interaction checks cover three components**: timeline, carousel and accordion.
-- **Test pages live in the local database.** CI cannot create them without a site (see `docs/CI-PREP.md`).
-- **LCP is measured locally**, without network throttling. It shows change, not real-user speed.
-- **Static reviewers** read the code. They miss problems that only appear in a browser; the browser checks catch those.
-- **Without Pillow** (`python3 -m pip install Pillow`), screenshot regression is byte-exact, so small rendering noise shows as a change, and `visual_diff.py` is skipped.
-- **Figma builds** need a `FIGMA_API_KEY` whose account can open the file. The Figma server is optional: `figma_fetch.py` is the fallback.
-- **Twig syntax check** needs a Drush lint command: `twig:lint`, or `twig-tweak:validate` from the Twig Tweak module. Without one it is reported as skipped.
-- **Validation** was run step by step in a test copy of a real project. See `docs/FINAL-RELEASE-READINESS.md` for exactly what was run.
+- Interaction tests cover tabs (timeline), carousels and accordions only.
+- Test pages are made in your local database; CI cannot make them without a running site.
+- Speed (LCP) is measured on your computer, so use it to compare runs, not as real-user speed.
+- Without Pillow (`python3 -m pip install Pillow`), screenshot comparison is exact-bytes only, and the Figma pixel comparison is skipped.
+- If DDEV is stopped during install, theme and scope detection fall back to a best guess. Check `theme.path`.
+- Tested on two real projects: Global.Upstream (Drupal 10, Paragraphs, Domain, Arabic) and
+  nicotinell-uk (Drupal 9 multisite, Layout Builder, child theme, custom port). Details in
+  `docs/FINAL-RELEASE-READINESS.md`.
 
 ---
 
-## 14. For maintainers
+## 12. For maintainers
 
-Run the workflow's tests from this repository:
+Run the tests from this repository:
 
 ```bash
 FE_NODE=~/.nvm/versions/node/v22.9.0/bin/node python3 -m unittest discover -s tests
 ```
 
-- Browser tests need Node 20+, the packages installed in `.claude/skills/frontend/scripts`, and Chrome at `/usr/bin/google-chrome` (or the path set in `screenshotChrome`).
-- Three live Drupal tests are skipped unless you give them a project and a page:
-  `FE_LIVE_PROJECT=<project> FE_LIVE_PAGE=<url>`. Tests that need Pillow, Node 20+ or Chrome are
-  skipped, with the reason, when those are missing.
+Add `FE_LIVE_PROJECT=<project> FE_LIVE_PAGE=<test page url>` to also run the tests against a real
+Drupal site. Tests that need Node 20+, Chrome or Pillow are skipped, with the reason, when those are missing.
 
-Documents:
-
-| File | What it is |
+| Document | What it is |
 |---|---|
-| `docs/DEVELOPERS.md` | Developer guide: how the workflow works, script reference, config keys, tests, release checklist |
-| `docs/FINAL-RELEASE-READINESS.md` | The release report: what was tested, and what was not |
-| `docs/FINAL-WORKFLOW-VALIDATION.md` | The validation run on a real component |
-| `docs/CI-PREP.md` | Plan for continuous integration (not set up) |
-| `docs/PROJECT-KNOWN-ISSUES-PROPOSAL.md` | A proposal for one project's known issues (not applied) |
-
-**Uninstall:** delete `.claude/skills/frontend/`, the four `.claude/agents/fe-*.md` files and the
-`.claude/hooks/*.py` files from your project. Then remove the workflow's hook entries from
-`.claude/settings.json`, or restore `settings.json.bak`.
+| `docs/DEVELOPERS.md` | How the workflow works inside: scripts, settings, tests, release checklist |
+| `docs/FINAL-RELEASE-READINESS.md` | What was tested, on which projects, and what is still open |
+| `docs/FINAL-WORKFLOW-VALIDATION.md` | A full validation run on a real component |
+| `docs/CI-PREP.md` | A plan for running checks in CI (not set up) |

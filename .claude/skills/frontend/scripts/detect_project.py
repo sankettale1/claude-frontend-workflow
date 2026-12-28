@@ -12,6 +12,7 @@ Without --write it only prints the config, so you can review it first.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -67,7 +68,8 @@ def theme_info(info, custom_dir):
     path = info.parent
     pkg_dir = next((d for d in [path, *path.parents] if (d / 'package.json').exists()
                     and custom_dir in d.parents), None)
-    return {'name': info.name[:-len('.info.yml')], 'path': path,
+    base = re.search(r'^[\'"]?base theme[\'"]?:\s*[\'"]?([\w]+)', info.read_text(errors='ignore'), re.M)
+    return {'name': info.name[:-len('.info.yml')], 'path': path, 'base': base.group(1) if base else None,
             'components': len(walk(path / 'components', '*.component.yml', 5)),
             'templates': len(walk(path / 'templates', '*.twig', 6)),
             'pkgDir': pkg_dir, 'pkg': read_json(pkg_dir / 'package.json') if pkg_dir else {}}
@@ -103,8 +105,9 @@ def compiled_pairs(root, theme_path):
         ('dev/scss', 'css', '.scss', '.css'), ('scss', 'css', '.scss', '.css'), ('sass', 'css', '.scss', '.css'),
         ('src/scss', 'dist/css', '.scss', '.css'), ('src/scss', 'css', '.scss', '.css'),
         ('assets/scss', 'assets/css', '.scss', '.css'), ('src/sass', 'dist/css', '.scss', '.css'),
+        ('assets/scss', 'css', '.scss', '.css'), ('assets/sass', 'css', '.scss', '.css'),
         ('dev/js', 'js', '.js', '.js'), ('src/js', 'dist/js', '.js', '.js'), ('src/js', 'js', '.js', '.js'),
-        ('js-src', 'js', '.js', '.js'), ('assets/js/src', 'assets/js', '.js', '.js'),
+        ('js-src', 'js', '.js', '.js'), ('assets/js/src', 'assets/js', '.js', '.js'), ('assets/js', 'js', '.js', '.js'),
     ):
         if (t / src).is_dir() and (t / out).is_dir():
             pairs.append({'source': f'{rel(t / src, root)}/', 'sourceExt': sext,
@@ -125,14 +128,116 @@ def compiled_pairs(root, theme_path):
     return pairs
 
 
-def ddev_url(root):
+def ddev_describe(root):
+    if not (root / '.ddev').is_dir() or not shutil.which('ddev'):
+        return {}
+    try:
+        out = subprocess.run(['ddev', 'describe', '-j'], cwd=root, capture_output=True, text=True, timeout=30)
+        return json.loads(out.stdout).get('raw') or {} if out.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def live_default_theme(root, described):
+    if described.get('status') != 'running':
+        return None
+    try:
+        out = subprocess.run(['ddev', 'drush', 'config:get', 'system.theme', 'default', '--format=string'],
+                             cwd=root, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    name = out.stdout.strip().splitlines()[-1].strip() if out.returncode == 0 and out.stdout.strip() else ''
+    return name if re.fullmatch(r'[a-z0-9_]+', name) else None
+
+
+def live_custom_extensions(root, described):
+    """{name: (type, path relative to the docroot)} for enabled custom themes and modules, or {}."""
+    if described.get('status') != 'running':
+        return {}
+    try:
+        out = subprocess.run(['ddev', 'drush', 'pm:list', '--status=enabled', '--no-core', '--format=json'],
+                             cwd=root, capture_output=True, text=True, timeout=120)
+        data = json.loads(out.stdout[out.stdout.find('{'):]) if out.returncode == 0 and '{' in out.stdout else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    found = {}
+    for name, info in data.items():
+        path = (info.get('path') or '').strip('/')
+        if re.search(r'(^|/)(themes|modules|profiles)/custom/', path + '/'):
+            found[name] = ('theme' if '/themes/' in f'/{path}' else 'module', path)
+    return found
+
+
+def rendered_themes(url):
+    """How often each custom theme folder is referenced by the page at url (assets it loads)."""
+    if not url:
+        return {}
+    import ssl
+    import urllib.request
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'frontend-workflow-detect'})
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+            html = resp.read(3_000_000).decode('utf-8', 'ignore')
+    except Exception:
+        return {}
+    counts = {}
+    for name in re.findall(r'/themes/custom/(\w+)/', html):
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def choose_theme(themes, live, rendered, dflt):
+    by_name = {t['name']: t for t in themes}
+
+    def chain(name):
+        seen = []
+        while name in by_name and by_name[name]['base'] and by_name[name]['base'] not in seen:
+            name = by_name[name]['base']
+            seen.append(name)
+        return seen
+
+    if live in by_name and (live in rendered or any(b in rendered for b in chain(live))):
+        return by_name[live]
+    shown = [n for n in rendered if n in by_name]
+    if shown:
+        return by_name[max(shown, key=lambda n: rendered[n])]
+    if live in by_name:
+        return by_name[live]
+    return max(themes, key=lambda t: t['components'] * 5 + t['templates'] + (200 if t['pkg'] else 0)
+               + (100 if t['name'] == dflt else 0), default=None)
+
+
+def collapse(paths):
+    out = []
+    for p in sorted(set(paths), key=len):
+        if not any(p.startswith(q) for q in out):
+            out.append(p)
+    return sorted(out)
+
+
+def yaml_value(text, key):
+    m = re.search(rf'^{key}:\s*["\']?([^"\'\s#]+)', text, re.M)
+    return m.group(1) if m else None
+
+
+def ddev_url(root, described=None):
+    if described and described.get('primary_url'):
+        return described['primary_url'].rstrip('/')
     cfg = root / '.ddev' / 'config.yaml'
     if not cfg.exists():
         return None
     text = cfg.read_text(errors='ignore')
-    m = re.search(r'^name:\s*(\S+)', text, re.M)
-    tld = re.search(r'^project_tld:\s*(\S+)', text, re.M)
-    return f"https://{m.group(1).lower()}.{tld.group(1) if tld else 'ddev.site'}" if m else None
+    name = yaml_value(text, 'name')
+    if not name:
+        return None
+    glob = Path.home() / '.ddev' / 'global_config.yaml'
+    gtext = glob.read_text(errors='ignore') if glob.exists() else ''
+    tld = yaml_value(text, 'project_tld') or yaml_value(gtext, 'project_tld') or 'ddev.site'
+    port = yaml_value(text, 'router_https_port') or yaml_value(gtext, 'router_https_port') or '443'
+    return f"https://{name.lower()}.{tld}" + ('' if port == '443' else f':{port}')
 
 
 def detect(root):
@@ -162,10 +267,13 @@ def detect(root):
     custom = root / pre / 'themes' / 'custom'
     themes = [theme_info(p, custom) for p in walk(custom, '*.info.yml', 4)
               if re.search(r'^type:\s*theme', p.read_text(errors='ignore'), re.M)]
-    dflt = default_theme(root)
-    # The theme people actually build in: the most components/templates, has a build, default theme as a tiebreak.
-    chosen = max(themes, key=lambda t: t['components'] * 5 + t['templates'] + (200 if t['pkg'] else 0)
-                 + (100 if t['name'] == dflt else 0), default=None)
+    described = ddev_describe(root)
+    live = live_default_theme(root, described)
+    enabled = live_custom_extensions(root, described)
+    dflt = live or default_theme(root)
+    url = ddev_url(root, described)
+    rendered = rendered_themes(url) if described.get('status') == 'running' else {}
+    chosen = choose_theme(themes, live, rendered, dflt)
     module_components = len(walk(root / pre / 'modules' / 'custom', '*.component.yml', 6))
 
     if chosen:
@@ -179,7 +287,8 @@ def detect(root):
             'stack': stack,
             'newComponents': new,
             'theme': {'name': chosen['name'], 'path': rel(t, root)},
-            'otherThemes': [rel(x['path'], root) for x in themes if x is not chosen],
+            'otherThemes': [rel(x['path'], root) for x in themes if x is not chosen
+                            and (not enabled or x['name'] in enabled)],
             'build': {'command': cmd, 'cwd': rel(pkg_dir, root) if pkg_dir != root else '.', 'tool': tool},
             'compiled': compiled_pairs(root, t),
             'rtl': any(k in deps for k in ('rtlcss', 'gulp-rtlcss', 'postcss-rtlcss', 'rtlcss-webpack-plugin')),
@@ -202,16 +311,17 @@ def detect(root):
     cfg.update({
         'docroot': doc,
         'drupal': True,
-        'localUrl': ddev_url(root),
+        'localUrl': ddev_url(root, described),
         'cacheClear': 'ddev drush cr' if has_ddev else 'vendor/bin/drush cr',
-        'screenshotNode': next((f'~/{rel(p, Path.home())}' for p in sorted(Path.home().glob('.nvm/versions/node/v2[2-9]*/bin/node'))[-1:]), 'node'),
+        'screenshotNode': next((f'~/{rel(p, Path.home())}' for p in sorted(Path.home().glob('.nvm/versions/node/v[2-9][0-9].*/bin/node'))[-1:]), 'node'),
         'protectedPaths': [f'{pre}core/', 'vendor/', f'{pre}modules/contrib/', f'{pre}themes/contrib/',
                            f'{pre}profiles/contrib/', f'{pre}libraries/', 'node_modules/', f'{pre}sites/default/files/',
                            'patches/'],
         'askPaths': ['sites/default/settings.php', 'sites/default/settings.local.php', 'sites/default/services.yml',
                      'composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'yarn.lock',
                      'gulpfile.js', 'webpack.config.js', 'vite.config.js'],
-        'reviewRoots': [f'{pre}themes/custom/', f'{pre}modules/custom/'],
+        'reviewRoots': (collapse(f'{pre}{path}/' for _, path in enabled.values())
+                        if enabled else [f'{pre}themes/custom/', f'{pre}modules/custom/']),
         'reviewGate': 'block',
     })
     return cfg

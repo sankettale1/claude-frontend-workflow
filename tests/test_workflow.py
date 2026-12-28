@@ -385,6 +385,21 @@ class InstallerSafetyTests(unittest.TestCase):
             self.assertNotIn('FAIL ', out.stdout)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
+    def test_verify_checks_the_configured_screenshot_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_theme_project(root)
+            self.assertEqual(self._install(root).returncode, 0)
+            fake = root / 'node22'
+            fake.write_text('#!/bin/sh\necho 22.1.0\n')
+            fake.chmod(0o755)
+            cfg_path = root / '.claude' / 'frontend.config.json'
+            cfg = json.loads(cfg_path.read_text())
+            cfg['screenshotNode'] = str(fake)
+            cfg_path.write_text(json.dumps(cfg))
+            out = self._install(root, '--verify')
+            self.assertIn('Node.js 22.1.0 (screenshotNode)', out.stdout)
+
     def test_verify_fails_on_an_unreadable_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -483,6 +498,88 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(cfg['docroot'], docroot)
                 self.assertEqual(cfg['theme']['path'], theme.relative_to(root).as_posix())
                 self.assertNotIn('needsTheme', cfg)
+
+    def test_ddev_url_keeps_a_custom_router_port(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'site'
+            (root / '.ddev').mkdir(parents=True)
+            home = Path(tmp) / 'home'
+            (home / '.ddev').mkdir(parents=True)
+            (home / '.ddev' / 'global_config.yaml').write_text('router_https_port: "443"\n')
+            with mock.patch.object(Path, 'home', return_value=home):
+                (root / '.ddev' / 'config.yaml').write_text('name: Shop-UK\nrouter_https_port: "8444"\n')
+                self.assertEqual(detect_project.ddev_url(root), 'https://shop-uk.ddev.site:8444')
+                (root / '.ddev' / 'config.yaml').write_text('name: shop\n')
+                self.assertEqual(detect_project.ddev_url(root), 'https://shop.ddev.site')
+                (home / '.ddev' / 'global_config.yaml').write_text('router_https_port: 9443\nproject_tld: test\n')
+                self.assertEqual(detect_project.ddev_url(root), 'https://shop.test:9443')
+            self.assertEqual(detect_project.ddev_url(root, {'primary_url': 'https://x.ddev.site:8444/'}),
+                             'https://x.ddev.site:8444')
+
+    def test_assets_scss_compiled_to_css_is_a_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = self.make(root, 'docroot')
+            for d in ('assets/scss', 'css', 'assets/js', 'js'):
+                (theme / d).mkdir(parents=True)
+            pairs = {(p['source'], p['output']) for p in detect_project.compiled_pairs(root, theme)}
+            rel = theme.relative_to(root).as_posix()
+            self.assertIn((f'{rel}/assets/scss/', f'{rel}/css/'), pairs)
+            self.assertIn((f'{rel}/assets/js/', f'{rel}/js/'), pairs)
+
+
+class ThemeChoiceTests(unittest.TestCase):
+    def themes(self):
+        def t(name, base=None, templates=0, pkg=False):
+            return {'name': name, 'base': base, 'templates': templates, 'components': 0, 'pkg': {'x': 1} if pkg else {}}
+        return [t('site_child', 'site_base', 5), t('site_base', None, 40, True), t('other', None, 300, True),
+                t('hq', None, 200, True), t('default_theme', None, 10)]
+
+    def pick(self, live, rendered):
+        return detect_project.choose_theme(self.themes(), live, rendered, live)['name']
+
+    def test_default_theme_wins_when_it_or_its_base_renders(self):
+        self.assertEqual(self.pick('site_child', {'site_base': 4}), 'site_child')
+
+    def test_rendered_theme_wins_over_an_unused_default(self):
+        self.assertEqual(self.pick('default_theme', {'hq': 15}), 'hq')
+
+    def test_without_a_site_the_scoring_is_used(self):
+        self.assertEqual(self.pick(None, {}), 'other')
+
+    def test_collapse_keeps_only_top_folders(self):
+        self.assertEqual(detect_project.collapse(['a/b/', 'a/', 'c/d/', 'c/d/e/']), ['a/', 'c/d/'])
+
+
+class MergeBaseTests(unittest.TestCase):
+    def git(self, root, *args):
+        subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True,
+                       env={**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+                            'GIT_COMMITTER_EMAIL': 't@t'})
+
+    def test_closest_base_wins_and_base_branch_overrides(self):
+        import fe_common
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.claude').mkdir()
+            (root / '.claude' / 'frontend.config.json').write_text('{}')
+            self.git(root, 'init', '-q', '-b', 'master')
+            self.git(root, 'commit', '-q', '--allow-empty', '-m', 'm1')
+            self.git(root, 'checkout', '-q', '-b', 'test-10')
+            for i in range(5):
+                self.git(root, 'commit', '-q', '--allow-empty', '-m', f'i{i}')
+            self.git(root, 'checkout', '-q', '-b', 'develop', 'master')
+            self.git(root, 'commit', '-q', '--allow-empty', '-m', 'd1')
+            self.git(root, 'checkout', '-q', '-b', 'feature', 'test-10')
+            self.git(root, 'commit', '-q', '--allow-empty', '-m', 'f1')
+            ref, _ = fe_common.merge_base(root)
+            self.assertEqual(ref, 'master')
+            (root / '.claude' / 'frontend.config.json').write_text('{"baseBranch": "test-10"}')
+            ref, sha = fe_common.merge_base(root)
+            self.assertEqual(ref, 'test-10')
+            out = subprocess.run(['git', '-C', str(root), 'rev-parse', 'test-10'], capture_output=True, text=True)
+            self.assertEqual(sha, out.stdout.strip())
 
 
 class EndToEndTests(unittest.TestCase):
@@ -817,6 +914,7 @@ class ScopedAxeTests(unittest.TestCase):
             self.assertEqual(alt['nodes'], 2)
             self.assertEqual(alt['scopeNodes'], 1)
             self.assertIn('#inside-img', alt['targets'])
+            self.assertEqual(alt['scopeTargets'], ['#inside-img'])
             self.assertTrue(alt['summary'])
             self.assertEqual(w['componentBox']['width'], 390 - 16)
             self.assertTrue((report / 'component-390.png').exists())
@@ -845,9 +943,10 @@ class ScopedSummaryTests(unittest.TestCase):
         md = self.summary({'scopeFound': True, 'axeViolations': [
             {'id': 'color-contrast', 'impact': 'serious', 'nodes': 3, 'scopeNodes': 0, 'targets': ['.site a']},
             {'id': 'image-alt', 'impact': 'critical', 'nodes': 2, 'scopeNodes': 1,
-             'targets': ['.card img', '.site img']}]})
+             'targets': ['.card img', '.site img'], 'scopeTargets': ['.card img']}]})
         self.assertIn('| 390px accessibility | FAIL | component defect | NEW/GREW in .card: image-alt (1)', md)
-        self.assertIn('elements: .card img', md)
+        self.assertIn('elements: .card img |', md)
+        self.assertIn('elements: .site a; .site img', md)
         self.assertIn('| 390px accessibility outside component | WARN | outside component |', md)
         self.assertIn('color-contrast (3), image-alt (1)', md)
 
@@ -1000,6 +1099,9 @@ if args[:1] == ['list']:
     print(json.dumps({"commands": cmds}))
     sys.exit(0)
 if args[0] == 'twig-tweak:validate':
+    if not args[1].startswith('/'):
+        print('File or directory "%%s" is not readable.' %% args[1])
+        sys.exit(1)
     text = open(args[1]).read()
     if '{%% if' in text and 'endif' not in text:
         print('Unexpected end of template in "%%s".' %% args[1])
@@ -1137,7 +1239,7 @@ class LiveDrupalTests(unittest.TestCase):
         run = subprocess.run([sys.executable, str(self.SCRIPT), 'colour_illustration_cards', '--dry-run'],
                              cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
         self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('is not accepted by', run.stdout + run.stderr)
+        self.assertIn("'colour_illustration_cards' is not a paragraph type", run.stdout + run.stderr)
 
 
 if __name__ == '__main__':

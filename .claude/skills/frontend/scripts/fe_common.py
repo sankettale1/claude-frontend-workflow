@@ -100,3 +100,41 @@ def sdc_component(ext_dir, name):
 
 
 SDC_REF = re.compile(r'''(?:include|embed|extends|source)\s*\(?\s*["']([a-z_][a-z0-9_]*):([a-z0-9_-]+)["']''')
+
+
+BASE_CANDIDATES = ('origin/main', 'origin/master', 'origin/develop', 'main', 'master', 'develop')
+
+
+def _git(root, *args):
+    try:
+        r = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def merge_base(root, base=None):
+    """Commit the branch started from: (ref, sha), or (None, None).
+
+    base, else baseBranch in the config, else the closest of the upstream and the usual names
+    (fewest commits between it and HEAD), so a branch cut from an integration branch is not
+    compared with a far older main.
+    """
+    wanted = base or load_config(root).get('baseBranch')
+    if wanted:
+        sha = _git(root, 'merge-base', 'HEAD', wanted)
+        return (wanted, sha) if sha else (None, None)
+    refs = list(BASE_CANDIDATES)
+    upstream = _git(root, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+    if upstream:
+        refs.insert(0, upstream)
+    best = (None, None, None)
+    for ref in refs:
+        if _git(root, 'rev-parse', '--verify', '-q', ref) is None:
+            continue
+        sha = _git(root, 'merge-base', 'HEAD', ref)
+        count = _git(root, 'rev-list', '--count', f'{sha}..HEAD') if sha else None
+        if count is not None and (best[2] is None or int(count) < best[2]):
+            best = (ref, sha, int(count))
+    return best[0], best[1]
+
