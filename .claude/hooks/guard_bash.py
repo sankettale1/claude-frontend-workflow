@@ -7,8 +7,8 @@ from _common import emit, read_input
 cmd = ((read_input().get('tool_input') or {}).get('command') or '').strip()
 
 DENY = [
-    (r'\bdrush\b.*\b(sql-drop|sql:drop|site-install|site:install|si)\b', 'drops or reinstalls the database'),
-    (r'\bgit\s+push\b.*(--force\b|--force-with-lease\b|\s-f\b)', 'force-pushes'),
+    (r'\bdrush\b[^;&|\n]*\b(sql-drop|sql:drop|site-install|site:install|si)\b', 'drops or reinstalls the database'),
+    (r'\bgit\s+push\b[^;&|\n]*(--force\b|--force-with-lease\b|\s-f\b)', 'force-pushes'),
     (r'\bgit\s+reset\s+--hard\b', 'discards uncommitted work'),
     (r'\bgit\s+clean\s+-\w*f', 'deletes untracked files'),
     (r'\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)', 'discards all working-tree changes'),
@@ -17,7 +17,7 @@ DENY = [
 ASK = [
     (r'\b(npm|yarn|pnpm)\s+(install|i|ci|add|remove|uninstall|update|upgrade)\b', 'changes node dependencies / lockfile'),
     (r'\bcomposer\s+(require|update|remove|install)\b', 'changes PHP dependencies'),
-    (r'\bdrush\b.*\b(cim|config:import|config-import|updb|updatedb|pmu|pm:uninstall|en|pm:enable|pm:install)\b', 'changes site configuration/modules'),
+    (r'\bdrush\b[^;&|\n]*\b(cim|config:import|config-import|updb|updatedb|pmu|pm:uninstall|en|pm:enable|pm:install)\b', 'changes site configuration/modules'),
     (r'\bgit\s+push\b', 'publishes commits'),
 ]
 

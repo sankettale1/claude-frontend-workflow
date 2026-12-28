@@ -308,6 +308,29 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
 
 
+class GuardBashTests(unittest.TestCase):
+    HOOK = REPO / '.claude' / 'hooks' / 'guard_bash.py'
+
+    def decision(self, command):
+        out = subprocess.run([sys.executable, str(self.HOOK)], input=json.dumps({'tool_input': {'command': command}}),
+                             capture_output=True, text=True, cwd=str(self.HOOK.parent))
+        if not out.stdout.strip():
+            return None
+        return json.loads(out.stdout)['hookSpecificOutput']['permissionDecision']
+
+    def test_force_push_is_denied(self):
+        self.assertEqual(self.decision('git push --force origin main'), 'deny')
+        self.assertEqual(self.decision('git push -f'), 'deny')
+
+    def test_force_flag_in_a_later_command_is_not_a_force_push(self):
+        self.assertEqual(self.decision('git push origin main; ./install.sh /p --force'), 'ask')
+        self.assertEqual(self.decision('git push origin main && ./install.sh /p --force'), 'ask')
+
+    def test_drush_rules_stay_within_one_command(self):
+        self.assertEqual(self.decision('ddev drush sql:drop -y'), 'deny')
+        self.assertIsNone(self.decision('ddev drush cr; echo si'))
+
+
 class InstallerSafetyTests(unittest.TestCase):
     def _install(self, target, *flags):
         return subprocess.run(['bash', str(REPO / 'install.sh'), str(target), *flags],
