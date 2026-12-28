@@ -37,6 +37,25 @@ def norm(s):
     return re.sub(r'[^a-z0-9]', '', s.lower())
 
 
+def variants(key):
+    out = {key}
+    if key.endswith('ies') and len(key) > 5:
+        out.add(key[:-3] + 'y')
+    elif key.endswith('s') and len(key) > 4:
+        out.add(key[:-1])
+    return out
+
+
+def registry_files(root, query):
+    try:
+        from component_registry import load, slug
+        entry = load(root)['components'].get(slug(query)) or {}
+    except Exception:
+        return []
+    return [root / f for f in entry.get('files', [])
+            if not f.endswith(('.libraries.yml', '.theme', '.module')) and (root / f).is_file()]
+
+
 def tiered(candidates, key, name_of):
     """Exact match first, then prefix/suffix, then substring, so 'card' doesn't swallow everything."""
     for test in (lambda n: n == key, lambda n: n.endswith(key) or n.startswith(key), lambda n: key in n):
@@ -69,12 +88,19 @@ def main():
         key = norm(query)
     if len(key) < 3:
         sys.exit('Name too short to match safely.')
+    keys = variants(key)
+    has = lambda s: any(k in s for k in keys)
 
-    all_files = [f for base in search_roots(cfg, root) for f in walk_files(base)]
+    theme_path = (cfg.get('theme') or {}).get('path')
+    generated_dirs = [d.rstrip('/') + '/' for d in (cfg.get('reportsDir'), cfg.get('componentDocs')
+                      or (f'{theme_path}/docs/components' if theme_path else None)) if d]
+    all_files = [f for base in search_roots(cfg, root) for f in walk_files(base)
+                 if not any(relp(f).startswith(d) for d in generated_dirs)]
+    files.update(registry_files(root, query))
 
     # 1. SDC components: folders that contain <folder>.component.yml.
     sdc_dirs = [f.parent for f in all_files if f.name == f'{f.parent.name}.component.yml']
-    sdc_hits = tiered(sdc_dirs, key, lambda d: d.name)
+    sdc_hits = next((h for h in (tiered(sdc_dirs, k, lambda d: d.name) for k in sorted(keys, key=len, reverse=True)) if h), [])
     components = []
     for d in sdc_hits:
         provider = next((n for n, p in exts.items() if p in d.parents), '?')
@@ -86,7 +112,7 @@ def main():
         if f.suffix not in SRC_EXT or f.name.endswith(('.info.yml', '.libraries.yml', '.component.yml')):
             continue
         parts = [norm(x) for x in f.parent.parts[-3:]]
-        if key in norm(f.name.split('.html')[0].split('.')[0]) or key in parts:
+        if has(norm(f.name.split('.html')[0].split('.')[0])) or keys & set(parts):
             files.add(f)
 
     # 3. Library entries + their source files + templates attaching them.
@@ -98,7 +124,7 @@ def main():
         text = lib_file.read_text(errors='ignore')
         blocks = re.findall(r'^([\w.-]+):\s*\n((?:[ \t]+.*\n?|[ \t]*\n)*)', text, re.M)
         for name, body in blocks:
-            if key in norm(name) or key in norm(body):
+            if has(norm(name)) or has(norm(body)):
                 line = text[:text.find(f'\n{name}:') + 1].count('\n') + 1 if not text.startswith(f'{name}:') else 1
                 libraries.append({'name': f'{ext}/{name}', 'file': relp(lib_file), 'line': line})
                 attach_patterns.append(f'{ext}/{name}')
@@ -135,10 +161,17 @@ def main():
     for ext, ext_dir in exts.items():
         for php in (ext_dir / f'{ext}.theme', ext_dir / f'{ext}.module'):
             if php.exists():
+                func, func_line, added = None, 0, set()
                 for i, line in enumerate(php.read_text(errors='ignore').splitlines(), 1):
                     m = re.match(r'^function\s+(\w+)\s*\(', line)
-                    if m and key in norm(m.group(1)):
-                        preprocess.append({'function': m.group(1), 'file': relp(php), 'line': i})
+                    if m:
+                        func, func_line = m.group(1), i
+                        if has(norm(func)):
+                            preprocess.append({'function': func, 'file': relp(php), 'line': i})
+                            added.add(func)
+                    elif func and func not in added and has(norm(line)):
+                        preprocess.append({'function': func, 'file': relp(php), 'line': func_line, 'mentions': i})
+                        added.add(func)
 
     # 7. Preprocess that feeds a variable the templates read, e.g. $variables['x'] in hook_preprocess_page.
     # Only variables sharing a word (4+ letters) with the query are kept, so unrelated theme-wide data is ignored.
@@ -204,6 +237,7 @@ def main():
         print(f"  library   {l['file']}:{l['line']}  {l['name']}")
     for p in preprocess:
         via = f"  sets $variables['{p['variable']}']" if p.get('variable') else ''
+        via = via or (f"  (mentions it at line {p['mentions']})" if p.get('mentions') else '')
         print(f"  preproc   {p['file']}:{p['line']}  {p['function']}(){via}")
     if uses:
         print(f"  uses      {', '.join(sorted(uses))}")

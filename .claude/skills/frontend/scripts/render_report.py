@@ -45,8 +45,9 @@ def main():
            + (f" · Figma {d['figma']}" if d.get('figma') else '')]
     lh = d.get('lighthouse')
     if lh:
-        out.append(f"- **Lighthouse (mobile)**: Perf {lh.get('performance')} · A11y {lh.get('accessibility')} · "
-                   f"BP {lh.get('bestPractices')} · SEO {lh.get('seo')}")
+        shown = [f'{label} {lh[key]}' for key, label in (('performance', 'Perf'), ('accessibility', 'A11y'),
+                 ('bestPractices', 'BP'), ('seo', 'SEO')) if lh.get(key) is not None]
+        out.append('- **Lighthouse (mobile)**: ' + ' · '.join(shown))
     out += ['', '## Summary', '| Area | Critical | Major | Minor |', '|---|---|---|---|']
     for key, label in AREAS:
         if key == 'visual' and not any(f.get('area') == 'visual' for f in findings):

@@ -444,6 +444,31 @@ class ComponentFilesTests(unittest.TestCase):
             self.assertIn('acme_filters', variables)
             self.assertNotIn('other', variables)
 
+    def test_plural_name_finds_view_mode_files_and_skips_generated_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = make_theme_project(root)
+            tpl = theme / 'templates' / 'paragraphs' / 'Cards'
+            tpl.mkdir(parents=True)
+            (tpl / 'paragraph--cards--colour-card.html.twig').write_text('<div class="colour-cards"></div>\n')
+            docs = theme / 'docs' / 'components' / 'colour-cards'
+            docs.mkdir(parents=True)
+            (docs / 'README.md').write_text('generated\n')
+            (theme / 'acme.theme').write_text(
+                "<?php\n\nfunction acme_theme_suggestions_paragraph_alter(array &$s, array $v) {\n"
+                "  if ($mode === 'colour_card') {\n    $s[] = 'x';\n  }\n}\n")
+            install = subprocess.run(['bash', str(REPO / 'install.sh'), str(root)], capture_output=True, text=True)
+            self.assertEqual(install.returncode, 0, install.stderr)
+            script = root / '.claude' / 'skills' / 'frontend' / 'scripts' / 'component_files.py'
+            result = subprocess.run([sys.executable, str(script), 'colour-cards', '--json'],
+                                    capture_output=True, text=True, cwd=root,
+                                    env={**os.environ, 'CLAUDE_PROJECT_DIR': str(root)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertTrue(any(f.endswith('paragraph--cards--colour-card.html.twig') for f in data['templates']))
+            self.assertFalse(any('/docs/components/' in f for f in data['reviewFiles']))
+            self.assertEqual([p['function'] for p in data['preprocess']], ['acme_theme_suggestions_paragraph_alter'])
+
 
 class TestNodeTests(unittest.TestCase):
     def test_payload_round_trips_the_settings(self):
