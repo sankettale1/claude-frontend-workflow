@@ -105,6 +105,29 @@ def accessibility_rows(checks, known):
     return rows
 
 
+def prep_rows(checks):
+    rows = []
+    hint = ('add its accept/close button to pagePrep.click (or the element to pagePrep.hide) '
+            'in .claude/frontend.config.json')
+    for label, w in (checks.get('widths') or {}).items():
+        width = w.get('width')
+        prep = w.get('pagePrep') or {}
+        if prep.get('clicked') or prep.get('hidden'):
+            done = [f'clicked {", ".join(prep["clicked"])}'] if prep.get('clicked') else []
+            done += [f'hid {", ".join(prep["hidden"])}'] if prep.get('hidden') else []
+            rows.append((f'{width}px page prep', 'PASS', '', '; '.join(done)))
+        if prep.get('missing'):
+            rows.append((f'{width}px page prep', 'WARN', 'environment',
+                         f'pagePrep.click not found on the page: {", ".join(prep["missing"])}'))
+        overlays = w.get('overlays') or []
+        if overlays:
+            shown = ', '.join(f'{o.get("selector")} ({o.get("coversPercent")}%)' for o in overlays[:3])
+            rows.append((f'{width}px overlay', 'WARN', 'environment',
+                         f'still covering the screen: {shown}; screenshots and accessibility results '
+                         f'may show it instead of the component; {hint}'))
+    return rows
+
+
 def lcp_rows(checks):
     rows = []
     for label, w in (checks.get('widths') or {}).items():
@@ -169,6 +192,7 @@ def write(folder, component):
 
     rows = []
     if checks is not None:
+        rows += prep_rows(checks)
         rows += accessibility_rows(checks, known)
         rows += lcp_rows(checks)
     else:

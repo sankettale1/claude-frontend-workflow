@@ -240,6 +240,7 @@ class PlaywrightCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lone = Path(tmp) / 'playwright_check.mjs'
             lone.write_text(PLAYWRIGHT_CHECK.read_text())
+            (Path(tmp) / 'page_prep.mjs').write_text((SCRIPTS / 'page_prep.mjs').read_text())
             result = subprocess.run([NODE, str(lone), 'http://localhost:1/', str(Path(tmp) / 'out')],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
@@ -577,6 +578,20 @@ class LayoutTests(unittest.TestCase):
             self.assertIn((f'{rel}/assets/js/', f'{rel}/js/'), pairs)
 
 
+class MinifiedOutputTests(unittest.TestCase):
+    def test_min_js_output_maps_back_to_its_source(self):
+        import fe_common
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 't' / 'assets' / 'js').mkdir(parents=True)
+            (root / 't' / 'assets' / 'js' / 'cards.js').write_text('x')
+            cfg = {'compiled': [{'source': 't/assets/js/', 'sourceExt': '.js', 'output': 't/js/', 'outputExt': '.js'}]}
+            self.assertEqual(fe_common.compiled_source('t/js/cards.min.js', cfg, root), 't/assets/js/cards.js')
+            self.assertEqual(fe_common.compiled_source('t/js/cards.js', cfg, root), 't/assets/js/cards.js')
+            self.assertTrue(fe_common.is_generated('t/js/cards.min.js', cfg, root))
+            self.assertIsNone(fe_common.compiled_source('t/js/other.min.js', cfg, root))
+
+
 class ThemeChoiceTests(unittest.TestCase):
     def themes(self):
         def t(name, base=None, templates=0, pkg=False):
@@ -885,6 +900,7 @@ class InteractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lone = Path(tmp) / 'interactions.mjs'
             lone.write_text(self.INTERACTIONS.read_text())
+            (Path(tmp) / 'page_prep.mjs').write_text((SCRIPTS / 'page_prep.mjs').read_text())
             result = subprocess.run([NODE, str(lone), 'http://localhost:1/'], capture_output=True, text=True)
             self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
 
@@ -968,6 +984,49 @@ class ScopedAxeTests(unittest.TestCase):
             self.assertTrue((report / 'component-390.png').exists())
 
 
+class PagePrepTests(unittest.TestCase):
+    PAGE = ('<!doctype html><html lang="en"><title>t</title><main><section class="card"><h2>Card</h2></section>'
+            '<chat-widget style="position:fixed;right:0;bottom:0;width:60px;height:60px;display:block"></chat-widget>'
+            '</main><script>setTimeout(function () {'
+            'var g = document.createElement("div"); g.id = "gate";'
+            'g.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6)";'
+            'g.innerHTML = \'<button id="gate-ok" type="button">Yes</button>\';'
+            'g.querySelector("button").onclick = function () { g.remove(); };'
+            'document.body.appendChild(g); }, 300);</script></html>')
+
+    def run_check(self, tmp, prep):
+        root = Path(tmp)
+        (root / '.claude').mkdir()
+        (root / '.claude' / 'frontend.config.json').write_text(json.dumps({'pagePrep': prep} if prep else {}))
+        page = root / 'page.html'
+        page.write_text(self.PAGE)
+        report = root / 'report'
+        run = subprocess.run([NODE, str(PLAYWRIGHT_CHECK), page.as_uri(), str(root / 'comp'), '--widths', '390',
+                              '--chrome', CHROME, '--report-dir', str(report), '--lcp-runs', '1', '--scope', '.card'],
+                             cwd=root, capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return next(iter(json.loads((report / 'checks.json').read_text())['widths'].values())), run.stderr
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_configured_popup_is_closed_and_widget_hidden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, err = self.run_check(tmp, {'click': ['#gate-ok'], 'hide': ['chat-widget']})
+            self.assertEqual(w['pagePrep']['clicked'], ['#gate-ok'])
+            self.assertEqual(w['pagePrep']['hidden'], ['chat-widget'])
+            self.assertEqual(w['pagePrep']['missing'], [])
+            self.assertEqual(w['overlays'], [])
+            self.assertNotIn('covers', err)
+
+    @unittest.skipUnless(can_run_browser(), 'needs Node 20+, npm install in the scripts folder, and Chrome (FE_CHROME)')
+    def test_unconfigured_popup_is_reported_as_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, err = self.run_check(tmp, None)
+            self.assertEqual([o['selector'] for o in w['overlays']], ['div#gate'])
+            self.assertEqual(w['overlays'][0]['coversPercent'], 100)
+            self.assertIn('div#gate still covers 100% of the screen', err)
+            self.assertIn('pagePrep.click', err)
+
+
 class ScopedSummaryTests(unittest.TestCase):
     SCRIPT = SCRIPTS / 'run_summary.py'
 
@@ -986,6 +1045,14 @@ class ScopedSummaryTests(unittest.TestCase):
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
             return (folder / 'summary.md').read_text()
+
+    def test_overlay_and_missing_prep_selector_are_environment_warnings(self):
+        md = self.summary({'scopeFound': True, 'axeViolations': [],
+                           'pagePrep': {'clicked': [], 'hidden': ['chat-widget'], 'missing': ['#gate-ok']},
+                           'overlays': [{'selector': 'div#gate', 'coversPercent': 100}]})
+        self.assertIn('| 390px page prep | PASS | - | hid chat-widget |', md)
+        self.assertIn('| 390px page prep | WARN | environment | pagePrep.click not found on the page: #gate-ok |', md)
+        self.assertIn('| 390px overlay | WARN | environment | still covering the screen: div#gate (100%)', md)
 
     def test_page_problems_are_warnings_and_component_problems_fail(self):
         md = self.summary({'scopeFound': True, 'axeViolations': [

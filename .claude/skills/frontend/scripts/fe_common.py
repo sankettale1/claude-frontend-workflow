@@ -37,6 +37,8 @@ def compiled_source(rel, cfg, root):
         if not rel.startswith(out) or not rel.endswith(oext):
             continue
         stem = rel[len(out):-len(oext)]
+        if stem.endswith('.min') and not oext.startswith('.min'):
+            stem = stem[:-4]
         rtl = c.get('rtlSuffix')
         if rtl and stem.endswith(rtl):
             stem = stem[:-len(rtl)]

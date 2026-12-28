@@ -18,7 +18,7 @@ from pathlib import Path
 REQUIRED_SCRIPTS = [
     'fe_common.py', 'detect_project.py', 'component_files.py', 'component_registry.py',
     'component_doc.py', 'regression.py', 'render_report.py', 'known_issues.py', 'test_node.py',
-    'test_node.php', 'paragraph_fill.php', 'playwright_check.mjs', 'interactions.mjs',
+    'test_node.php', 'paragraph_fill.php', 'playwright_check.mjs', 'interactions.mjs', 'page_prep.mjs',
     'package.json', 'verify_install.py', 'run_summary.py', 'figma_fetch.py', 'visual_diff.py', 'twig_lint.py',
 ]
 REQUIRED_AGENTS = ['fe-a11y-reviewer.md', 'fe-perf-reviewer.md', 'fe-standards-reviewer.md', 'fe-visual-qa.md']

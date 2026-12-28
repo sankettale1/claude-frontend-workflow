@@ -107,6 +107,7 @@ The installer writes `.claude/frontend.config.json`. Open it and check these:
 | `baseBranch` | *(optional)* The branch your team works from, if it is not `main`, `master` or `develop` | `"origin/test-10"` |
 | `testNodes` | *(optional)* Which content type to use for test pages. See [Test pages](#5-test-pages) | |
 | `reviewGate` | `block` or `warn` at the end of a Claude session | `"block"` |
+| `pagePrep` | *(optional)* Popups to close before screenshots: `click` = buttons to press (age gate, newsletter), `hide` = things to hide (chat widgets). Common cookie banners are accepted automatically | `{"click": ["#av-btn-confirm"], "hide": ["elevenlabs-convai"]}` |
 
 If the theme is wrong, the site was probably not running during install. Fix `theme.path` by
 hand, or start the site and install again with `--force`.
@@ -301,6 +302,7 @@ by hand, because an update replaces them.
 | Twig check SKIPPED | The site has no Twig lint command. Install the Twig Tweak module to enable it |
 | Figma: 403 | The token is wrong, or its Figma account can't open the file |
 | Screenshots differ with no design change | Fonts or Chrome changed. Look at the images, then accept or fix |
+| Screenshots show a popup (age check, cookie banner, newsletter) | Add its button to `pagePrep.click`, or the element to `pagePrep.hide`. The summary's "overlay" line names the element |
 | The report says FAIL for the header or footer | Look at the type: "outside component" is not this component's problem |
 
 ---

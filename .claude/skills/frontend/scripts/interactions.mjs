@@ -15,11 +15,14 @@
  * Runs at each width (default 390, 768, 1440). A component can behave differently per width
  * (the carousel is hidden on some), so every result carries its width.
  * With --report-dir, writes <dir>/interactions.json. Exit code 1 when a check fails.
+ * The page is prepared first with page_prep.mjs (pagePrep in .claude/frontend.config.json),
+ * so an age gate or cookie banner does not block the clicks.
  * Needs Node 20+ and the packages in this folder: npm --prefix .claude/skills/frontend/scripts install
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadPrep, preparePage } from './page_prep.mjs';
 
 const TIMEOUT = 4000;
 
@@ -151,13 +154,14 @@ async function accordion(page, steps) {
   return { status: 'passed' };
 }
 
-async function checkAt(browser, url, width, ignoreHTTPSErrors) {
+async function checkAt(browser, url, width, ignoreHTTPSErrors, prep) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, ignoreHTTPSErrors });
   const page = await ctx.newPage();
   const results = [];
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 60000 });
     await page.evaluate(() => document.fonts.ready);
+    await preparePage(page, prep);
     const checks = [
       ['timeline-tabs', () => present(page, '.timeline-tabs__tab'), timelineTabs],
       ['carousel', () => present(page, '.resource-carousel__nav'), carousel],
@@ -198,10 +202,11 @@ async function main() {
   }
   const browser = await chromium.launch({ headless: true, ...(chrome ? { executablePath: chrome } : {}) });
   const ignoreHTTPSErrors = /\.ddev\.site$|^localhost$|^127\.0\.0\.1$/.test(new URL(url).hostname);
+  const prep = loadPrep(process.cwd());
   const results = [];
   try {
     for (const width of widths) {
-      results.push(...(await checkAt(browser, url, width, ignoreHTTPSErrors)));
+      results.push(...(await checkAt(browser, url, width, ignoreHTTPSErrors, prep)));
     }
   } catch (err) {
     const first = String(err.message || err).split('\n')[0];

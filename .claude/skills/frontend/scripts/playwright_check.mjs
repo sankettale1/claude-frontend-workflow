@@ -5,7 +5,7 @@
  * Usage:
  *   node .claude/skills/frontend/scripts/playwright_check.mjs <url> <componentDir>
  *        [--widths 390,768,1440] [--chrome /path/to/chrome] [--report-dir <dir>]
- *        [--lcp-runs 3] [--scope <css selector>]
+ *        [--lcp-runs 3] [--scope <css selector>] [--click <selector>] [--hide <selector>]
  *
  * With three widths the screenshots are <componentDir>/screenshots/mobile.png, tablet.png
  * and desktop.png (smallest, middle, largest). Any other PNG in that folder is removed on
@@ -23,6 +23,11 @@
  * width also gets componentBox (its position on the page) and, with --report-dir, a
  * screenshot of the component alone, <dir>/component-<width>.png, for visual_diff.py.
  *
+ * Before the screenshot and axe run, the page is prepared with page_prep.mjs: the
+ * pagePrep.click / pagePrep.hide selectors from .claude/frontend.config.json (plus --click and
+ * --hide) and the common cookie-consent buttons. Each width records pagePrep (what was clicked,
+ * hidden or not found) and overlays: fixed elements that still cover 40% or more of the screen.
+ *
  * Needs Node 20+ and the packages in this folder: npm --prefix .claude/skills/frontend/scripts install
  * Without --chrome, Playwright uses its own browser (npx playwright install chromium).
  */
@@ -31,6 +36,7 @@ import { dirname, join } from 'node:path';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { findOverlays, loadPrep, preparePage } from './page_prep.mjs';
 
 const LABELS = ['mobile', 'tablet', 'desktop'];
 const SCROLL_PASS = `(async () => {
@@ -85,13 +91,15 @@ async function axeRun(scope) {
 }
 
 function parseArgs(argv) {
-  const opts = { widths: '390,768,1440', chrome: null, reportDir: null, lcpRuns: 3, scope: null };
+  const opts = { click: [], hide: [], widths: '390,768,1440', chrome: null, reportDir: null, lcpRuns: 3, scope: null };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--widths') opts.widths = argv[++i];
     else if (argv[i] === '--scope') opts.scope = argv[++i];
     else if (argv[i] === '--chrome') opts.chrome = argv[++i];
     else if (argv[i] === '--report-dir') opts.reportDir = argv[++i];
+    else if (argv[i] === '--click') opts.click.push(argv[++i]);
+    else if (argv[i] === '--hide') opts.hide.push(argv[++i]);
     else if (argv[i] === '--lcp-runs') opts.lcpRuns = Math.max(1, Number(argv[++i]) || 3);
     else positional.push(argv[i]);
   }
@@ -135,7 +143,7 @@ async function measureLoad(browser, url, width, ignoreHTTPSErrors, first) {
   return { ctx, page, lcp, consoleErrors, failedRequests, httpErrors };
 }
 
-async function capture(pkgs, url, widths, chrome, lcpRuns, scope) {
+async function capture(pkgs, url, widths, chrome, lcpRuns, scope, prep) {
   const browser = await pkgs.chromium.launch({ headless: true, ...(chrome ? { executablePath: chrome } : {}) });
   const ignoreHTTPSErrors = /\.ddev\.site$|^localhost$|^127\.0\.0\.1$/.test(new URL(url).hostname);
   const work = mkdtempSync(join(tmpdir(), 'pwcheck-'));
@@ -151,6 +159,8 @@ async function capture(pkgs, url, widths, chrome, lcpRuns, scope) {
         samples.push(load.lcp === null ? null : Math.round(load.lcp));
         if (run === 0) {
           first = load;
+          first.pagePrep = await preparePage(load.page, prep);
+          first.overlays = await findOverlays(load.page);
           const file = join(work, `${label}.png`);
           await load.page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
           await load.page.addScriptTag({ content: pkgs.axe });
@@ -178,6 +188,8 @@ async function capture(pkgs, url, widths, chrome, lcpRuns, scope) {
         failedRequests: first.failedRequests,
         httpErrors: first.httpErrors,
         axeViolations: first.axeViolations,
+        pagePrep: first.pagePrep,
+        overlays: first.overlays,
         ...(scope ? { scopeFound: first.scopeFound } : {}),
         ...(first.componentBox ? { componentBox: first.componentBox } : {}),
         lcpMs: average(samples),
@@ -192,9 +204,9 @@ async function capture(pkgs, url, widths, chrome, lcpRuns, scope) {
 }
 
 async function main() {
-  const { url, componentDir, widths: widthsArg, chrome, reportDir, lcpRuns, scope } = parseArgs(process.argv.slice(2));
+  const { url, componentDir, widths: widthsArg, chrome, reportDir, lcpRuns, scope, click, hide } = parseArgs(process.argv.slice(2));
   if (!url || !componentDir) {
-    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir] [--lcp-runs 3] [--scope selector]');
+    console.error('Usage: playwright_check.mjs <url> <componentDir> [--widths 390,768,1440] [--chrome path] [--report-dir dir] [--lcp-runs 3] [--scope selector] [--click selector] [--hide selector]');
     return 1;
   }
   if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -207,7 +219,16 @@ async function main() {
     return 3;
   }
   const widths = widthsArg.split(',').map(Number).sort((a, b) => a - b);
-  const { shots, checks, work } = await capture(pkgs, url, widths, chrome, lcpRuns, scope);
+  const prep = loadPrep(process.cwd(), { click, hide });
+  const { shots, checks, work } = await capture(pkgs, url, widths, chrome, lcpRuns, scope, prep);
+  for (const w of Object.values(checks.widths)) {
+    for (const o of w.overlays || []) {
+      console.error(`${w.width}px: ${o.selector} still covers ${o.coversPercent}% of the screen. Add its accept/close button to pagePrep.click (or the element to pagePrep.hide) in .claude/frontend.config.json.`);
+    }
+    for (const sel of (w.pagePrep && w.pagePrep.missing) || []) {
+      console.error(`${w.width}px: pagePrep.click selector ${sel} did not appear on the page.`);
+    }
+  }
 
   const shotsDir = join(componentDir, 'screenshots');
   mkdirSync(shotsDir, { recursive: true });

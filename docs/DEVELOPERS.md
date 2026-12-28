@@ -64,6 +64,7 @@ Reports go to `<reportsDir>/<component>-<date>/`. Component docs go to `<compone
 | `visual_diff.py` | Measured Figma vs render comparison (needs Pillow) | Reference PNG, render PNG, `--region` | `visual-diff.json`, `diff.png`, `side-by-side.png`; exit 3 without Pillow |
 | `twig_lint.py` | Twig syntax check with the site's Drush command | Template paths | PASS/FAIL/SKIPPED; exit 0, 1, 2 bad path, 3 no command |
 | `interactions.mjs` | Interaction checks at each width | URL, `--widths`, `--report-dir` | `interactions.json` |
+| `page_prep.mjs` | Closes popups before checks (shared by both browser scripts) | `pagePrep` config, `--click`, `--hide` | `pagePrep` and `overlays` per width in `checks.json` |
 | `known_issues.py` | Loads and classifies known accessibility issues | Known-issues file, axe JSON | Status per issue |
 | `regression.py` | Screenshot comparison with baseline | Component docs folder | `regression.json` |
 | `component_doc.py` | Writes the component README | Reports, registry | `README.md` |
@@ -101,6 +102,7 @@ overwrites it afterwards. These keys are read by the tools:
 | `reviewGate` | Stop hook | `block` or `warn` |
 | `baseBranch` | `changed_files.py`, `fe_scan.py --base auto` | Branch the work starts from. Without it, the closest of the upstream, `main`, `master`, `develop` (fewest commits to `HEAD`) |
 | `cacheClear` | After changes | Command to clear Drupal cache |
+| `pagePrep` | `playwright_check.mjs`, `interactions.mjs` | `{ "click": [selectors], "hide": [selectors] }`. Clicks each `click` selector when it appears (waits up to 4 s), hides `hide` selectors with `display: none`, and accepts common cookie banners (OneTrust, Cookiebot, EU Cookie Compliance, CookieYes, TrustArc). Runs after the LCP measurement, so LCP is not affected. A fixed element still covering 40% or more of the screen is recorded as `overlays` and shown as WARN (environment) in `summary.md` |
 
 Rules:
 - Never overwrite a user's value. Add a new key with a default instead.
