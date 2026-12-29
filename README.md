@@ -18,6 +18,20 @@ Give it a component name and it will:
 
 It never commits, pushes or deletes your work. You review and commit yourself.
 
+### What's new
+
+- **Build from Figma in one command.** `/frontend build <figma-link>` goes from design to a
+  finished, checked component. It asks you one question (the plan), or none with `--yes`.
+  See [What happens, in order](#what-happens-in-order).
+- **Your backend is safe.** By default it only *reads* your paragraph and block types and fields.
+  It never creates or changes them unless you add `--with-backend`. Missing fields are listed for
+  the backend owner. See [When the backend is already built](#when-the-backend-is-already-built).
+- **The test page is made for you.** You no longer run a separate command. Each run says whether
+  the test page was **created** or **reused**, with its node id and link.
+- **The test page shows the design's own text and icons**, so the comparison with Figma is fair.
+- **Accuracy is measured.** Each width gets a **match %** against the Figma design. See
+  [How accurate it is](#how-accurate-it-is).
+
 ---
 
 ## Contents
@@ -52,6 +66,21 @@ It looks at your project and adapts. You do not need to change your project to u
 | Pages built with **Layout Builder** blocks | Test pages hold one block, placed like an editor would |
 | DDEV on a custom port (for example `:8444`) | Picked up from DDEV |
 | A team branch that is not `main` (for example `test-10`) | Set it once in the settings |
+
+**Words used in this guide**
+
+| Word | Meaning |
+|---|---|
+| Component | One piece of a page, such as a banner or a set of cards |
+| Paragraph type | A Drupal building block editors add to a page (Paragraphs module). It has fields |
+| Block type | A custom block that editors place with Layout Builder. It has fields too |
+| Fields | The editable parts of a paragraph or block: title, text, image, colour |
+| Backend | The paragraph or block types and their fields (Drupal config). Usually built by a backend developer |
+| SDC | Single Directory Components: a folder with `component.yml`, Twig, CSS and JS for one component |
+| Legacy theme | A theme with Twig templates, Sass and a libraries file, without SDC |
+| Test page | A page on your local site that shows one component on its own, titled `[FE workflow test] …` |
+| Node id (nid) | The number of a Drupal page, as in `/node/515` |
+| Match % | How much of the built component looks the same as the Figma design, pixel by pixel |
 
 ---
 
@@ -269,6 +298,8 @@ when its colour is visibly off (more than 48 of 255 in red, green or blue).
 - Widths between the designed frames: the layout there is judged by eye, not measured.
 - Hover, focus and animation states are not in a static Figma frame, so they are not measured.
 
+---
+
 ## 7. Read the results
 
 Each run makes a folder, `<reportsDir>/<component>-<date>/`. Start with **`summary.md`**: one line
@@ -293,8 +324,21 @@ Each line also says **whose problem it is**:
 | known issue | Accepted by your team | Nothing now |
 | workflow failure | The workflow itself failed | Tell the workflow owner |
 
+The first line is always the **test page**: whether it was created or reused, its node id, where
+its content came from, and its link. For example:
+
+```
+| test page | PASS | - | reused existing node 515 (colour_illustration_cards); content: kept as it was; https://... |
+```
+
 Other files in the folder: `report.md` (code review findings), `checks.json` (browser results,
-including which elements failed) and `interactions.json` (tabs, carousels, accordions).
+including which elements failed), `interactions.json` (tabs, carousels, accordions) and
+`test-page.json` (the test page details).
+
+After a Figma build, the comparison for each width is in the component folder under
+`.qa/diff-<width>/`: `visual-diff.json` (the match %), `side-by-side.png` (design and build next to each other) and `diff.png` (white
+marks what differs). The spec, `SPEC.md`, lists how the design maps to the fields and any
+**Backend dependencies**.
 
 The component also gets a documentation page, `<componentDocs>/<component>/README.md`, with its
 files, screenshots and history. It is generated; don't edit it by hand.
@@ -356,7 +400,9 @@ by hand, because an update replaces them.
 | "need Node 20 or newer" | Install Node 20+ (for example with nvm) and set `screenshotNode` |
 | "need their packages" | `npm --prefix .claude/skills/frontend/scripts install` |
 | "Could not load" the page | Start the site (`ddev start`) or check the address |
-| Browser checks were skipped | There is no test page. Run `test_node.py <type>`, or pass `--url` |
+| Browser checks were skipped | No paragraph or block type can show this component. Pass a page with `--url` |
+| "backend changes are off for this project" | Normal: the workflow only reads your backend. Ask the backend owner to add the fields listed under Backend dependencies in `SPEC.md`, or, if you are allowed to change the backend, run with `--with-backend` |
+| Test page is missing a part of the design | That field does not exist yet. See Backend dependencies in `SPEC.md` |
 | Test page: "is not a paragraph type … nor a custom block type" | Run `test_node.py --list` to see the names you can use |
 | Test page shows the title but no component | Nothing to copy for a block type: add content to it in Layout Builder |
 | Test page gives "403" (Domain sites) | Set `testNodes.referenceNode` to a published page |
