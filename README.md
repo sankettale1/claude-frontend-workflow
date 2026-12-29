@@ -2,6 +2,11 @@
 
 **`/frontend`** is one command in Claude Code that checks your frontend work on a Drupal site.
 
+Give it a Figma link and it builds the component from start to finish in **one command**:
+it reads your existing Drupal fields, makes a test page with the design's own text and icons,
+writes the code, builds it, measures it against Figma, reviews and fixes it, and documents it.
+You approve the plan once; it does the rest. It does **not** change your backend unless you ask.
+
 Give it a component name and it will:
 
 - review the code for **coding standards**, **accessibility** and **performance**
@@ -107,6 +112,7 @@ The installer writes `.claude/frontend.config.json`. Open it and check these:
 | `baseBranch` | *(optional)* The branch your team works from, if it is not `main`, `master` or `develop` | `"origin/test-10"` |
 | `testNodes` | *(optional)* Which content type to use for test pages. See [Test pages](#5-test-pages) | |
 | `reviewGate` | `block` or `warn` at the end of a Claude session | `"block"` |
+| `backend` | *(optional)* `mode`: `"existing"` (default) never changes Drupal config; `"create"` lets the Figma build add missing types and fields. `configDir`: where new config is written, if it cannot find your config folder by itself | `{"mode": "existing"}` |
 | `pagePrep` | *(optional)* Popups to close before screenshots: `click` = buttons to press (age gate, newsletter), `hide` = things to hide (chat widgets). Common cookie banners are accepted automatically | `{"click": ["#av-btn-confirm"], "hide": ["elevenlabs-convai"]}` |
 
 If the theme is wrong, the site was probably not running during install. Fix `theme.path` by
@@ -123,19 +129,17 @@ Type these in Claude Code, inside your project:
 | `/frontend banner` | Reviews the `banner` component. Adds screenshots and browser checks if it has a test page |
 | `/frontend banner --url <page>` | The same, on a page you choose |
 | `/frontend banner <figma-link> --url <page>` | Also compares the page with the Figma design |
-| `/frontend build <figma-link>` | Builds a new component from Figma. You approve each step |
+| `/frontend build <figma-link>` | Builds a new component from Figma, start to finish. You approve the plan once |
+| `/frontend build <figma-link> --yes` | The same, without the plan question |
+| `/frontend build <figma-link> --with-backend` | Also creates missing paragraph or block types and fields (only if you are allowed to) |
 | `/frontend review --changed` | Reviews only what you changed on your branch |
 | `/frontend audit <url>` | Checks any page |
 | `/frontend fix` | Fixes the safe problems from the last report. Asks before any design change |
 
 **A typical first run**
 
-```bash
-ddev start
-python3 .claude/skills/frontend/scripts/test_node.py banner    # make a test page (once)
-```
-
-Then in Claude Code: `/frontend banner`. It finds the test page by itself.
+Start the site (`ddev start`), then in Claude Code type `/frontend banner`. If the component has
+no test page yet, it makes one by itself. You never need to run a second command.
 
 ---
 
@@ -160,7 +164,11 @@ python3 .claude/skills/frontend/scripts/test_node.py banner --dry-run # show wha
   anything nested inside it. Your real content is never shared or changed.
 - If there is nothing to copy, a paragraph gets sample text; a block is left empty and you are told
   to add content in Layout Builder.
+- With `--content <file>` the page shows the values you give instead (the Figma build uses this
+  to show the design's own text and icons). See the top of `test_node.py` for the format.
 - Running it again **reuses** the same page. It never makes duplicates.
+- Every `/frontend` run says in `summary.md` and in the component README whether the test page
+  was **created** or **reused**, with its node id and link.
 - The page address comes from Drupal, so language prefixes like `/en/` are right for your site.
 
 **Variants.** If your component is a view mode of another type, give the type and the view mode:
@@ -193,19 +201,73 @@ Test pages live only in your local database. Delete them in the Drupal admin whe
 
 ## 6. Figma
 
-1. Create a Figma personal access token and put it in your shell before starting Claude Code:
-   `export FIGMA_API_KEY=...` (add it to `~/.bashrc` to keep it). **Never put the token in a file
-   inside the project.**
-2. Run `/frontend build <figma-link>`, or `/frontend <component> <figma-link> --url <page>` to compare.
+**Before the first build**, create a Figma personal access token and put it in your shell before
+starting Claude Code: `export FIGMA_API_KEY=...` (add it to `~/.bashrc` to keep it). **Never put
+the token in a file inside the project.** If the Figma connection in Claude Code (`/mcp`) is
+missing or refused, the workflow downloads the design straight from Figma with this token.
 
-If the Figma connection in Claude Code (`/mcp`) is missing or refused, the workflow downloads the
-design straight from Figma with the same token.
+Then type `/frontend build <figma-link>`. To compare an existing component instead:
+`/frontend <component> <figma-link>`.
 
-The comparison puts the Figma image and a screenshot of the component side by side, marks the
-pixels that differ, and gives a percentage. A few percent is normal when the site font is
-different from the design font.
+### What happens, in order
 
----
+All of this runs from that one command. You answer one question (step 4), or none with `--yes`.
+
+| # | Step | What it does |
+|---|---|---|
+| 1 | **Read the design** | Downloads the Figma frame: exact colours, fonts (family, weight, size, line height), spacing, corner radius, all texts, and a picture of the frame. Exports the icons and images as files |
+| 2 | **Understand it** | Works out the HTML structure, the layout on mobile, tablet and desktop, colour variants, and what needs JavaScript (carousel, tabs, accordion) |
+| 3 | **Match your tokens** | Matches each Figma colour, size and spacing to the variables your theme already has |
+| 4 | **Plan** (your one approval) | Reads the existing paragraph or block type and its fields, maps the design onto them, and writes the spec and the test page content. Lists any field the design needs that the backend does not have |
+| 5 | **Backend** | **Skipped by default.** Only with `--with-backend`: creates the missing type and fields, allows it on pages, sets view permissions, exports just that config |
+| 6 | **Test page** | Makes a page that shows the component with the **Figma text and icons**, or reuses the one that already exists. The report says which (created or reused, with the node id and link) |
+| 7 | **Code** | Writes the template, styles, JavaScript and library in your theme's own structure, then builds and clears the cache |
+| 8 | **Compare with Figma** | Screenshots the component and measures it against the Figma picture. Fixes differences and measures again (up to 2 rounds) |
+| 9 | **Review and fix** | Accessibility, performance and coding-standards reviewers check the code; safe fixes are applied |
+| 10 | **Check and document** | Browser checks at three widths, a baseline for later comparisons, the component page, and a summary |
+
+### When the backend is already built
+
+This is the normal case, and the default. The workflow **only reads** your backend:
+
+- It lists the existing types and fields (`backend.py --inspect`) and builds the component on
+  top of them. For an SDC theme that means the `component.yml`, Twig, CSS and JS, plus the
+  template that passes the existing fields to the component.
+- It never creates, changes or deletes a type, field, permission or config file. The backend
+  script refuses to write unless the project allows it.
+- If the design needs something the backend does not have (say, a colour choice), it is written
+  in the spec under **Backend dependencies** for whoever owns the backend, and the component is
+  built so it works once that field exists.
+- The test page is local content in your own database (not config). It uses the existing fields.
+
+To see what your site has: `python3 .claude/skills/frontend/scripts/backend.py --inspect`
+(or `--inspect <type>` for one type).
+
+It only stops early if something conflicts (for example a field name that already exists with a
+different type), and then it changes nothing. Questions about design or wording (like a colour
+that fails contrast) are collected and asked once, at the end.
+
+### How accurate it is
+
+**What it copies exactly.** It does not guess from a picture. It reads the design's real values
+from Figma: hex colours, font sizes, weights and line heights, padding, gaps, radius and texts.
+These go into the code through your theme's tokens, so a colour is either your exact token or
+listed as a difference.
+
+**How it is measured.** The component is screenshotted on the test page (which shows the same
+text as the design) and compared with the Figma picture pixel by pixel. The result is a
+**match percentage** per width, plus an image that marks what differs. A pixel counts as different
+when its colour is visibly off (more than 48 of 255 in red, green or blue).
+
+**Results so far.** On the Common Pledge pilot the built component matched the Figma design at
+**98.4% on desktop** and **96.8 to 97.7% on mobile**. The remaining 2 to 3% was font rendering
+(the browser draws text slightly differently from Figma), not layout or colour.
+
+**What lowers the score**
+- A font the site does not load (it falls back to another font): a few percent.
+- Content longer or shorter than in the design, which is why the test page uses the Figma text.
+- Widths between the designed frames: the layout there is judged by eye, not measured.
+- Hover, focus and animation states are not in a static Figma frame, so they are not measured.
 
 ## 7. Read the results
 
@@ -314,8 +376,11 @@ by hand, because an update replaces them.
 - Speed (LCP) is measured on your computer, so use it to compare runs, not as real-user speed.
 - Without Pillow (`python3 -m pip install Pillow`), screenshot comparison is exact-bytes only, and the Figma pixel comparison is skipped.
 - If DDEV is stopped during install, theme and scope detection fall back to a best guess. Check `theme.path`.
-- Tested on two real projects: Global.Upstream (Drupal 10, Paragraphs, Domain, Arabic) and
-  nicotinell-uk (Drupal 9 multisite, Layout Builder, child theme, custom port). Details in
+- The Figma build creates common field types (text, list, image, link, number, yes/no, paragraphs,
+  taxonomy). Anything more special (date, address, a view) is listed in the spec for a developer.
+- Tested on three real projects: Global.Upstream (Drupal 10, Paragraphs, Domain, Arabic),
+  nicotinell-uk (Drupal 9 multisite, Layout Builder, child theme, custom port) and altnews
+  (Drupal 9, UI Patterns design system, Tailwind, Layout Builder, English and Hindi). Details in
   `docs/FINAL-RELEASE-READINESS.md`.
 
 ---

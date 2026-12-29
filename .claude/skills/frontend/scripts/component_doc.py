@@ -123,6 +123,20 @@ def known_for(root):
         raise SystemExit(f'component_doc: {err}')
 
 
+def test_page_line(entry):
+    if not entry.get('testUrl'):
+        return 'none yet'
+    parts = [f"node {entry['testNid']}" if entry.get('testNid') else 'page']
+    if entry.get('testAction'):
+        parts.append(f"{entry['testAction']} on {entry.get('testUpdated', '?')}")
+    if entry.get('testType'):
+        parts.append(f"type `{entry['testType']}`")
+    line = ', '.join(parts) + f": {entry['testUrl']}"
+    if entry.get('testContent'):
+        line += f" (content: {entry['testContent']})"
+    return line
+
+
 def build(root, cfg, name, report_path=None):
     key = slug(name)
     entry = load_registry(root)['components'].get(key)
@@ -190,6 +204,7 @@ def build(root, cfg, name, report_path=None):
         '',
         f"- **Figma:** {figma.get('url', 'not linked')}" + (f" (node `{figma['nodeId']}`)" if figma.get('nodeId') else ''),
         f"- **Variants:** {', '.join(entry.get('variants', [])) or 'none recorded'}",
+        f"- **Test page:** {test_page_line(entry)}",
         '',
         '## Implementation',
         '',

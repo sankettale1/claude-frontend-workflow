@@ -18,6 +18,14 @@
  *                the most custom layouts
  *   referenceNode  optional node id whose field_domain_access is copied (public access)
  *   languages    extra translations to create, e.g. ["ar"]
+ *   content      optional {"fields": {...}}: the values to show (for example the texts and icons
+ *                from Figma). The paragraph or block is then built from these values instead of
+ *                copied, and on an existing node it replaces the one there. Values per field type:
+ *                text: a string (HTML allowed); list, string, number, boolean: the value;
+ *                link: a URL or {"uri", "title"}; image or media: {"file": path, "alt": text}
+ *                (path relative to the project); paragraphs: a list of {"type", "fields"}.
+ *                A list gives several values.
+ *   rootFromDrupal  the project folder relative to the Drupal root, for content file paths
  *   list         true to print the types that can be rendered, and change nothing
  *
  * Prints one JSON object. Existing nodes are reconciled (published, domain access,
@@ -181,14 +189,116 @@ if (!empty($cfg['dryRun'])) {
 }
 
 $default_langcode = \Drupal::languageManager()->getDefaultLanguage()->getId();
-if ($nodes) {
+
+$content = $cfg['content'] ?? NULL;
+$proot = realpath(DRUPAL_ROOT . '/' . ($cfg['rootFromDrupal'] ?? '.')) ?: DRUPAL_ROOT;
+
+$text_format = function () {
+  $formats = filter_formats();
+  foreach (['basic_html', 'full_html', 'restricted_html'] as $id) {
+    if (isset($formats[$id])) {
+      return $id;
+    }
+  }
+  return filter_default_format();
+};
+
+$make_file = function ($path) use ($proot, $etm) {
+  $abs = (strpos($path, '/') === 0) ? $path : $proot . '/' . $path;
+  if (!is_file($abs)) {
+    throw new \Exception('content file not found: ' . $path);
+  }
+  $fs = \Drupal::service('file_system');
+  $dir = 'public://fe-workflow';
+  $fs->prepareDirectory($dir, \Drupal\Core\File\FileSystemInterface::CREATE_DIRECTORY | \Drupal\Core\File\FileSystemInterface::MODIFY_PERMISSIONS);
+  $mode = class_exists('\Drupal\Core\File\FileExists') ? \Drupal\Core\File\FileExists::Replace : 1;
+  $uri = $fs->copy($abs, $dir . '/' . basename($abs), $mode);
+  $files = $etm->getStorage('file')->loadByProperties(['uri' => $uri]);
+  if ($files) {
+    return reset($files);
+  }
+  $file = $etm->getStorage('file')->create(['uri' => $uri, 'status' => 1]);
+  $file->save();
+  return $file;
+};
+
+$apply = function ($entity, array $fields) use (&$apply, $etm, $text_format, $make_file) {
+  foreach ($fields as $name => $value) {
+    if (!$entity->hasField($name)) {
+      $names = array_filter(array_keys($entity->getFieldDefinitions()), function ($n) { return strpos($n, 'field_') === 0 || $n === 'body'; });
+      throw new \Exception($entity->bundle() . ' has no field ' . $name . ' (fields: ' . implode(', ', $names) . ')');
+    }
+    $def = $entity->getFieldDefinition($name);
+    $type = $def->getType();
+    $target = $def->getSetting('target_type');
+    $list = is_array($value) && array_keys($value) === range(0, count($value) - 1);
+    $values = $list ? $value : [$value];
+    $items = [];
+    foreach ($values as $v) {
+      if ($type === 'entity_reference_revisions') {
+        $child = $etm->getStorage($target)->create(['type' => $v['type']]);
+        $apply($child, $v['fields'] ?? []);
+        $items[] = $child;
+      }
+      elseif (in_array($type, ['text', 'text_long', 'text_with_summary'], TRUE)) {
+        $items[] = is_array($v) ? $v : ['value' => $v, 'format' => $text_format()];
+      }
+      elseif ($type === 'image') {
+        $items[] = ['target_id' => $make_file($v['file'])->id(), 'alt' => $v['alt'] ?? ''];
+      }
+      elseif ($type === 'file') {
+        $items[] = ['target_id' => $make_file($v['file'])->id(), 'display' => 1];
+      }
+      elseif ($type === 'entity_reference' && $target === 'media' && is_array($v)) {
+        $bundles = array_values($def->getSetting('handler_settings')['target_bundles'] ?? []) ?: ['image'];
+        $mtype = $etm->getStorage('media_type')->load($bundles[0]);
+        $source_field = $mtype->getSource()->getSourceFieldDefinition($mtype)->getName();
+        $file = $make_file($v['file']);
+        $media = $etm->getStorage('media')->create([
+          'bundle' => $mtype->id(),
+          'name' => $v['alt'] ?? basename($file->getFileUri()),
+          $source_field => ['target_id' => $file->id(), 'alt' => $v['alt'] ?? ''],
+          'status' => 1,
+        ]);
+        $media->save();
+        $items[] = ['target_id' => $media->id()];
+      }
+      elseif ($type === 'entity_reference' && $target === 'taxonomy_term' && !is_numeric($v)) {
+        $bundles = array_values($def->getSetting('handler_settings')['target_bundles'] ?? []);
+        $props = ['name' => $v] + ($bundles ? ['vid' => $bundles] : []);
+        $terms = $etm->getStorage('taxonomy_term')->loadByProperties($props);
+        if (!$terms) {
+          throw new \Exception("$name: no term named '$v'");
+        }
+        $items[] = ['target_id' => reset($terms)->id()];
+      }
+      elseif ($type === 'link') {
+        $uri = is_array($v) ? ($v['uri'] ?? '') : $v;
+        if (strpos($uri, '/') === 0) {
+          $uri = 'internal:' . $uri;
+        }
+        $items[] = ['uri' => $uri, 'title' => is_array($v) ? ($v['title'] ?? '') : ''];
+      }
+      else {
+        $items[] = $v;
+      }
+    }
+    $entity->set($name, $items);
+  }
+};
+if ($nodes && !$content) {
   $node = reset($nodes);
   $source = 'existing';
 }
 elseif ($kind === 'paragraph') {
   $pstorage = $etm->getStorage('paragraph');
-  $ids = $pstorage->getQuery()->condition('type', $type)->accessCheck(FALSE)->sort('id', 'DESC')->range(0, 1)->execute();
-  if ($ids) {
+  $ids = $content ? [] : $pstorage->getQuery()->condition('type', $type)->accessCheck(FALSE)->sort('id', 'DESC')->range(0, 1)->execute();
+  if ($content) {
+    $para = $pstorage->create(['type' => $type]);
+    $apply($para, $content['fields'] ?? []);
+    $source = 'content';
+  }
+  elseif ($ids) {
     $para = $pstorage->load(reset($ids))->createDuplicate();
     $source = 'copied';
   }
@@ -200,18 +310,29 @@ elseif ($kind === 'paragraph') {
     $para->set($field, $value);
   }
   $para->save();
-  $node = $etm->getStorage('node')->create([
-    'type' => $host_bundle,
-    'title' => $title,
-    'langcode' => $default_langcode,
-    $host_field => [$para],
-  ]);
+  if ($nodes) {
+    $node = reset($nodes);
+    $node->set($host_field, [$para]);
+  }
+  else {
+    $node = $etm->getStorage('node')->create([
+      'type' => $host_bundle,
+      'title' => $title,
+      'langcode' => $default_langcode,
+      $host_field => [$para],
+    ]);
+  }
 }
 else {
   $bstorage = $etm->getStorage('block_content');
-  $ids = $bstorage->getQuery()->condition('type', $type)->accessCheck(FALSE)
+  $ids = $content ? [] : $bstorage->getQuery()->condition('type', $type)->accessCheck(FALSE)
     ->sort('reusable', 'ASC')->sort('id', 'DESC')->range(0, 1)->execute();
-  if ($ids) {
+  if ($content) {
+    $block = $bstorage->create(['type' => $type]);
+    $apply($block, $content['fields'] ?? []);
+    $source = 'content';
+  }
+  elseif ($ids) {
     $block = $bstorage->load(reset($ids))->createDuplicate();
     foreach ($block->getFields() as $items) {
       if ($items->getFieldDefinition()->getType() === 'entity_reference_revisions'
@@ -246,13 +367,18 @@ else {
     'block_serialized' => serialize($block),
     'context_mapping' => [],
   ]);
-  $node = $etm->getStorage('node')->create([
-    'type' => $host_bundle,
-    'title' => $title,
-    'langcode' => $default_langcode,
-    'status' => 0,
-  ]);
-  $node->save();
+  if ($nodes) {
+    $node = reset($nodes);
+  }
+  else {
+    $node = $etm->getStorage('node')->create([
+      'type' => $host_bundle,
+      'title' => $title,
+      'langcode' => $default_langcode,
+      'status' => 0,
+    ]);
+    $node->save();
+  }
   $node->set($host_field, [['section' => new \Drupal\layout_builder\Section('layout_onecol', [], [$component])]]);
 }
 
@@ -292,6 +418,7 @@ foreach ($langs as $lang) {
 }
 echo json_encode($common + [
   'nid' => (int) $node->id(),
+  'created' => !$nodes,
   'source' => $source,
   'languages' => array_values(array_keys($node->getTranslationLanguages())),
   'path' => $node->toUrl()->toString(),

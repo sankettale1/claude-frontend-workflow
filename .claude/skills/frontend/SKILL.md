@@ -1,7 +1,7 @@
 ---
 name: frontend
 description: One entry point for all frontend work in this project, for any Drupal 9/10/11 project (SDC components, legacy templates+Sass themes, or both) and other stacks (React/Next, Vue, plain HTML/CSS). Covers building UI from a Figma node in the project's own structure, reviewing changed code for accessibility, performance and coding standards with parallel reviewer subagents, auditing a live URL, and applying fixes. Use whenever the user asks to build/implement a design or Figma link, create or change a component, template, SCSS, JS or library, review or audit frontend code, check WCAG, Lighthouse or Core Web Vitals, or "check my FE changes".
-argument-hint: "<component> [figma-url] [--url <page>] [--changed-only] | build <figma-url> | review [--changed | <paths>] | audit <url> | fix [report]"
+argument-hint: "<component> [figma-url] [--url <page>] [--changed-only] | build <figma-url> [--yes] [--with-backend] | review [--changed | <paths>] | audit <url> | fix [report]"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion, mcp__framelink-figma-mcp__get_figma_data, mcp__framelink-figma-mcp__download_figma_images
 ---
 
@@ -14,7 +14,7 @@ $ARGUMENTS
 | Mode | Trigger | What happens |
 |---|---|---|
 | **`<component>`** (default) | any argument that isn't a mode keyword: a name like `strategic-cards`, `"Four cards"`, or a path | **One command for any component, new or existing.** Resolve its files → (Figma build or compare, only if a Figma URL is given) → a11y + perf + standards reviewers **in one parallel batch** → one report → offer fix |
-| `build <figma-url>` | a Figma link, "build/implement this design" | Figma → spec → code in the project's **own** structure → visual QA → review |
+| `build <figma-url>` | a Figma link, "build/implement this design" | **One command, one approval**: Figma → plan → backend → test page with the Figma content → code → build → measured Figma comparison → reviews and fixes → browser checks → docs |
 | `review [--changed \| paths]` | "review", "check my changes" | Static scan + 3 reviewer subagents in parallel → merged report |
 | `audit <url>` | a URL, "Lighthouse", "is this page accessible" | Runtime a11y + performance (+ static review of the templates behind it) |
 | `fix [report]` | "fix the findings" | Apply safe fixes from the latest report, ask about the rest, re-scan |
@@ -37,7 +37,9 @@ Routing: if the first word is `build`, `review`, `audit` or `fix`, use that mode
 
 `/frontend <component> [figma-url] [--url <page>] [--changed-only]`
 
-**Page URL, in this order:** the `--url` you pass (override) → the test URL registered for the component (`component_registry.py test-url <component>`, set when its test node was created) → none. If there is no URL, the runtime checks and screenshots are skipped, and you say so; to get one, run `test_node.py <paragraph_type> --set paragraph_view_mode=<mode>` for the paragraph that renders the component (the component's template is named `paragraph--<type>--<mode>.html.twig`, with dashes for underscores: `paragraph--strategic-cards--colour-illustration-card` gives `strategic_cards` and `colour_illustration_card`), then `component_registry.py test-url <component> --set <url> --nid <nid>`. `--component <name>` works only when the name is also a paragraph or block type. On a Layout Builder page, pass `--scope` with the block's wrapper (for example `.layout--onecol` on a test page, or the block template's root class).
+**Page URL, in this order:** the `--url` you pass (override) → the test page of the component → none.
+
+**Test page, in the same run, recorded in the report.** Unless `--url` is given, always run `test_node.py` in this run with `--report-dir <reportsDir>/<slug>-<YYYY-MM-DD>`: it reuses the node when one exists (and creates it when not), and writes `test-page.json` (created or reused, node id, URL, where the content came from) for `summary.md` and the README. When the component already has a test page, `component_registry.py test-url <component> --json` gives its `testType` and `testSet`: run `test_node.py <testType> [--set k=v for each testSet entry] --report-dir ...`. If the component has no test page yet, **create it yourself in the same run** (never tell the user to run another command): run `test_node.py <type> --report-dir <reportsDir>/<slug>-<YYYY-MM-DD>` for the paragraph or block type that renders the component (`test_node.py --list` shows them), or `test_node.py <type> --set paragraph_view_mode=<mode>` for a view-mode component (its template is named `paragraph--<type>--<mode>.html.twig`, with dashes for underscores: `paragraph--strategic-cards--colour-illustration-card` gives `strategic_cards` and `colour_illustration_card`), then `component_registry.py test-url <component> --set <url> --nid <nid>`. It registers the URL, so later runs find it. Skip the runtime checks only if no type can render it (say so). `--component <name>` works only when the name is also a paragraph or block type. On a Layout Builder page, pass `--scope` with the block's wrapper (for example `.layout--onecol` on a test page, or the block template's root class).
 
 The reviews (accessibility, performance, coding standards) **always** run for every component. Figma and visual QA run **only** when a Figma URL is given.
 
@@ -49,8 +51,8 @@ The reviews (accessibility, performance, coding standards) **always** run for ev
    |---|---|---|
    | yes | no | Review only (step 3) |
    | yes | yes | Fetch the Figma frames; if `--url` is given, run visual QA in the same batch as the reviews (step 3). Implementation changes come from the findings, through `fix`. |
-   | no | yes | **New component**: run **Mode: build** (all of its gates), then continue at step 3 with the files it created. |
-   | no | no | **New component, no design**: ask (`AskUserQuestion`) whether to scaffold it from a description (follow `references/stacks/<stack>.md`; show the file list first) or stop. After scaffolding, continue at step 3. |
+   | no | yes | **New component**: run **Mode: build** end to end (it already includes steps 3 to 11). |
+   | no | no | **New component, no design**: ask (`AskUserQuestion`) whether to scaffold it from a description (follow `references/stacks/<stack>.md`; show the file list first) or stop. If yes, follow Mode: build from step 4 (backend.json, content.json, backend, test page, code), then continue at step 3. |
 
 3. **Review: one parallel batch.** Print the resolved file list (one line each), then in a **single message** launch all of these `Agent` calls together, never one after another:
    - `fe-a11y-reviewer`, `fe-perf-reviewer` and `fe-standards-reviewer`: always
@@ -66,28 +68,26 @@ The reviews (accessibility, performance, coding standards) **always** run for ev
 8. **Registry update**: `python3 .claude/skills/frontend/scripts/component_registry.py upsert "<slug>" --figma-url <url> --files <comma-separated files> --variants <variants> --status <built|updated|reviewed> --note "<one line: what changed and why>"`. Run it after every build, change or review. Variants come from the Figma component set (or the SDC variants); if there are none, omit the flag. To drop a component that no longer exists in the project, run `component_registry.py remove "<slug>" --yes`; it deletes the notes too, so confirm with the user first.
 9. **Component doc**: `python3 .claude/skills/frontend/scripts/component_doc.py <slug> --report <the report .json from step 4>`. Accessibility violations from `checks.json` are shown as **NEW** or **GREW** (not in the project's known list, or more elements than accepted) and as **known** (listed with their note, never removed). This writes one folder per component, `<componentDocs>/<slug>/README.md`, with the summary for stakeholders, Figma node, files, usage, screenshots and regression status, review results and change history. Never edit the README by hand; change the registry or re-run.
 10. **Run summary** (always, after steps 6 to 9): `python3 .claude/skills/frontend/scripts/run_summary.py <reportsDir>/<slug>-<YYYY-MM-DD> --component <slug>`. It writes `summary.md` next to the report, with one row per check: PASS, FAIL, WARN or SKIPPED, the type of problem (component defect, workflow failure, environment, known issue, outside component), NEW, KNOWN or GREW for accessibility, the failing elements, and the LCP samples and average. Show that summary to the user. A FAIL is never shown as known.
-11. **Handoff** (last thing you say): a short paste-ready block for the manager or client: what changed, the status, the open items, the regression result, and the link to the README. Plain language, no file-by-file detail. Then end with the one-line next step the user should take.
+11. **Handoff** (last thing you say): a short paste-ready block for the manager or client: what changed, the status, the test page (created or reused, node id, URL), the open items, the regression result, and the link to the README. Plain language, no file-by-file detail. Then end with the one-line next step the user should take.
 
 ## Mode: build
 
-Follow `references/figma-build.md` end to end. Summary of the gates (each one is an `AskUserQuestion`, never auto-approved):
+`/frontend build <figma-url> [--yes] [--with-backend]`: **one command does everything**, with one approval (the plan). Follow `references/figma-build.md` end to end.
 
-1. **Plan**: Figma analysed, structure (SDC or legacy, from Step 0.2), Drupal target chosen (paragraph type, view mode, block or view), new vs. update, sub-components reused.
-2. **Spec**: `<theme>/docs/components/<name>.md` with the token map, props/slots (SDC) or field mapping (legacy), markup, file list and diffs to existing files.
-3. **Diffs to existing files**: adapter templates, `<theme>.libraries.yml`, `.theme` preprocess, shown before writing.
-4. **Build**: run the theme build and clear the cache (ask first).
-5. **Visual QA**: `fe-visual-qa` subagent, which measures the difference with `visual_diff.py`; the user accepts or asks for fixes.
+**Backend is read-only unless the user passes `--with-backend`** (or the config has `"backend": {"mode": "create"}`). By default the build reads the existing types with `backend.py --inspect`, builds only frontend files on top of them (for SDC: `component.yml`, Twig, CSS, JS, adapter template), and lists any missing field as a backend dependency. Never create or change config in that mode; `backend.py` refuses anyway (exit 3).
 
-**Figma without the MCP**: if the Figma MCP tools are not connected, or return 403 (an old key in `.mcp.json`), do not stop. Fetch the node from the REST API with the token in the `FIGMA_API_KEY` environment variable: `python3 .claude/skills/frontend/scripts/figma_fetch.py "<figma-url>" --out <componentDocs>/<slug>/.figma`. This writes `node.json`, `summary.json` (colours, fonts, texts) and `figma-<width>.png`. If `FIGMA_API_KEY` is not set (exit 2), ask the user to export it in their shell. Never ask them to paste the token into a file.
+1. **Fetch** the Figma node (MCP, or `figma_fetch.py` with `FIGMA_API_KEY` when the MCP is missing or returns 403) and export its icons and images (`--export`).
+2. **Analyse** the layers, layout, variants and interactions.
+3. **Token map** against the project's tokens.
+4. **Plan**: `backend.py --inspect` to read the existing fields, then write `SPEC.md` (with the field mapping and any backend dependencies) and `content.json` (Figma texts and assets in the existing fields); with `--with-backend` also `backend.json` and a dry run. Then the **only** `AskUserQuestion` (skipped with `--yes`).
+5. **Backend**: only with `--with-backend`: `backend.py <work>/backend.json --allow-create` creates the missing types and fields and exports only that config. Otherwise skipped.
+6. **Test page**: `test_node.py <type> --content <work>/content.json --report-dir <reportsDir>/<slug>-<YYYY-MM-DD>` creates the page (or reuses the existing one) with the Figma content, registers its URL, and records created/reused, node id and URL for the report.
+7. **Code, build, cache clear.**
+8. **Measured Figma comparison** (`fe-visual-qa` + `visual_diff.py`, `matchPercent` per width), fixed and re-measured up to 2 rounds without asking.
+9. **Reviews** in the same batch as 8, auto-fixes applied.
+10. **Browser checks, regression baseline, registry, README, summary, handoff** (component mode steps 6 to 11).
 
-**Order of work** (build and component mode, every time): **backend, test node, frontend, Playwright.**
-
-- **Backend first**: if the component needs a paragraph type, field, view mode or block that the project does not have yet (legacy themes, usually), add it and ask for confirmation before changing config. Skip this when the paragraph type already exists.
-- **Test node next**, right after the backend part, before any frontend code: `python3 .claude/skills/frontend/scripts/test_node.py <type> [--set paragraph_view_mode=<variant>] [--languages ar]`. `<type>` is a paragraph type (placed in a paragraph field) or a custom block type (placed as an inline block on a Layout Builder page); the script decides from the name, or use `--kind block|paragraph`. For a block view mode use `--set view_mode=<mode>`. It creates or reuses a published test node, copying the newest existing paragraph or block of that type (nested paragraphs are copied too, never shared), and prints its URL. Run `test_node.py --list` to see which types the site can render. Run it again later; it never duplicates. It refuses a type the site cannot place, and lists the types it can.
-- **Frontend**: build or change the component, then run the theme build and cache clear.
-- **Playwright last**: use the test node URL as the `--url` for the screenshot and runtime checks.
-
-Then run **Mode: review** on every file you created or changed.
+Never tell the user to run a script themselves; run it. Stop only for a conflict, a step that fails twice, or the design decisions collected for the end.
 
 > Follow `newComponents`: in a legacy theme (`legacy`) **never generate SDC** unless the user explicitly asks; use the template + Sass + JS + library pattern. In an SDC theme (`sdc`) **never add legacy per-component libraries**; build `components/<name>/` and a thin adapter template.
 

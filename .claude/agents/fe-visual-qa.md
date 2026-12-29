@@ -20,7 +20,7 @@ You are a pixel-careful UI QA engineer. You **never edit source files**; you onl
 2. Implementation screenshots: run
    `<screenshotNode from .claude/frontend.config.json> .claude/skills/frontend/scripts/playwright_check.mjs <url> <out> --widths <widths> [--chrome <screenshotChrome>] --scope "<selector>" --report-dir <out>/.qa`
    (Node 20+; expand `~` yourself). It writes `<out>/screenshots/mobile.png`, `tablet.png` and `desktop.png` for three widths and, with `--scope`, `<out>/.qa/component-<width>.png` (the component alone). If it exits with code 3, the packages are missing: report that and stop. If Chrome or the URL is unreachable, report that clearly and stop. If `checks.json` says `scopeFound: false`, the page does not render the component: report that and stop.
-3. Measure each pair: `python3 .claude/skills/frontend/scripts/visual_diff.py <out>/.figma/figma-<width>.png <out>/.qa/component-<width>.png --out <out>/.qa/diff-<width>` (add `--region name=x0,y0,x1,y1` for the heading, cards and so on, in reference pixels). It puts the transparent Figma export on white, finds the best offset, and writes `visual-diff.json` (`changedPercent` overall and per region), `diff.png` and `side-by-side.png`. Capture at the viewport the design was drawn for, not the frame width: a 1264px content frame from a 1440 desktop design is compared with the 1440 capture (the offset search finds the 88px side margin). A capture at 1264 uses a narrower container and roughly doubles the changed share. For widths with no Figma frame, check the layout by eye only. If it exits 3 (no Pillow), say the measured diff was skipped and compare by eye.
+3. Measure each pair: `python3 .claude/skills/frontend/scripts/visual_diff.py <out>/.figma/figma-<width>.png <out>/.qa/component-<width>.png --out <out>/.qa/diff-<width>` (add `--region name=x0,y0,x1,y1` for the heading, cards and so on, in reference pixels). It puts the transparent Figma export on white, finds the best offset, and writes `visual-diff.json` (`changedPercent` and `matchPercent` overall, `changedPercent` per region), `diff.png` and `side-by-side.png`. Capture at the viewport the design was drawn for, not the frame width: a 1264px content frame from a 1440 desktop design is compared with the 1440 capture (the offset search finds the 88px side margin). A capture at 1264 uses a narrower container and roughly doubles the changed share. For widths with no Figma frame, check the layout by eye only. If it exits 3 (no Pillow), say the measured diff was skipped and compare by eye.
 4. Read each side-by-side image and compare:
    - layout and order of elements, alignment, grid columns per breakpoint
    - spacing (roughly in px), sizes, border radius
@@ -35,7 +35,7 @@ Return **only**:
 
 ```json
 {"agent":"visual-qa","screenshots":["<out>/screenshots/mobile.png"],"results":[
-  {"width":375,"verdict":"pass|fail","changedPercent":5.3,"diff":"<out>/.qa/diff-375/side-by-side.png","mismatches":[
+  {"width":375,"verdict":"pass|fail","changedPercent":5.3,"matchPercent":94.7,"diff":"<out>/.qa/diff-375/side-by-side.png","mismatches":[
     {"severity":"major|minor","area":"title","expected":"32px/700","actual":"28px/700","likelyFix":"scss line or token"}
   ]}
 ]}

@@ -12,6 +12,7 @@ best offset is searched for (any x; y up to --search-y), so a full-width compone
 be compared with a frame-sized reference. For a full-page screenshot, raise --search-y or give
 --offset. A pixel counts as different when its largest channel difference exceeds --threshold.
 
+matchPercent is 100 minus changedPercent: the share of pixels that look the same as the design.
 Writes <dir>/visual-diff.json, <dir>/diff.png (white = different) and <dir>/side-by-side.png.
 Needs Pillow. Without it, prints SKIPPED and exits 3, so callers can report it as skipped.
 Exit codes: 0 compared, 2 bad arguments, 3 skipped (no Pillow).
@@ -100,6 +101,7 @@ def compare(reference, render, out, offset=None, threshold=48, regions=None, sea
         'offset': [x, y],
         'threshold': threshold,
         'changedPercent': changed_share(mask),
+        'matchPercent': round(100 - changed_share(mask), 2),
         'regions': {name: changed_share(mask, box) for name, box in (regions or {}).items()},
         'diff': str(out / 'diff.png'),
         'sideBySide': str(out / 'side-by-side.png'),
@@ -145,7 +147,7 @@ def main(argv=None):
         print('visual_diff: --offset is X,Y and --region is name=x0,y0,x1,y1', file=sys.stderr)
         return 2
     result = compare(args.reference, args.render, args.out, offset, args.threshold, regions, args.search_y)
-    print(json.dumps({k: result[k] for k in ('offset', 'changedPercent', 'regions')}))
+    print(json.dumps({k: result[k] for k in ('offset', 'changedPercent', 'matchPercent', 'regions')}))
     return 0
 
 

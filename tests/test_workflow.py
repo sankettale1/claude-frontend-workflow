@@ -27,6 +27,8 @@ import component_registry  # noqa: E402
 import detect_project  # noqa: E402
 import regression  # noqa: E402
 import test_node  # noqa: E402
+import backend  # noqa: E402
+import figma_fetch  # noqa: E402
 
 try:
     import PIL  # noqa: F401
@@ -814,7 +816,7 @@ class TestNodeHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, '.claude').mkdir()
             key = test_node.register(Path(tmp), 'full_width_banner', {'paragraph_view_mode': 'gradient_text_only'},
-                                     {'url': 'https://x/en/node/5', 'nid': 5})
+                                     {'type': 'full_width_banner', 'url': 'https://x/en/node/5', 'nid': 5})
             self.assertEqual(key, 'full-width-banner-gradient-text-only')
             data = component_registry.load(Path(tmp))['components']
             self.assertEqual(data[key]['testUrl'], 'https://x/en/node/5')
@@ -1159,6 +1161,231 @@ class FigmaFetchTests(unittest.TestCase):
             self.assertNotIn('test-token', ''.join(p.read_text(errors='ignore') for p in out.iterdir()))
 
 
+class BackendSpecTests(unittest.TestCase):
+    GOOD = {'kind': 'paragraph', 'types': [
+        {'type': 'promo_card', 'fields': [
+            {'name': 'field_title', 'type': 'string', 'required': True},
+            {'name': 'field_colour', 'type': 'list_string', 'allowed': {'#1A3180': 'Blue'}},
+            {'name': 'field_icon', 'type': 'image'}]},
+        {'type': 'promo_cards', 'fields': [
+            {'name': 'field_cards', 'type': 'paragraphs', 'target': ['promo_card']}]}]}
+
+    def spec(self, change):
+        data = json.loads(json.dumps(self.GOOD))
+        change(data)
+        return data
+
+    def test_a_good_spec_passes(self):
+        self.assertIs(backend.validate(self.GOOD), self.GOOD)
+
+    def test_bad_specs_are_refused_with_a_reason(self):
+        cases = {
+            'field name must look like field_x': lambda d: d['types'][0]['fields'][0].update(name='title'),
+            "unknown type 'date'": lambda d: d['types'][0]['fields'][0].update(type='date'),
+            'list_string needs "allowed"': lambda d: d['types'][0]['fields'][1].pop('allowed'),
+            'paragraphs needs "target"': lambda d: d['types'][1]['fields'][0].pop('target'),
+            'must be listed before': lambda d: d['types'].reverse(),
+            'is not one of the types': lambda d: d.update(top='missing'),
+            'kind must be': lambda d: d.update(kind='node'),
+            'listed twice': lambda d: d['types'][0]['fields'].append({'name': 'field_title', 'type': 'string'}),
+        }
+        for message, change in cases.items():
+            with self.subTest(message):
+                with self.assertRaises(backend.SpecError) as ctx:
+                    backend.validate(self.spec(change))
+                self.assertIn(message, str(ctx.exception))
+
+    def test_bad_spec_file_exits_2_without_touching_drupal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = Path(tmp) / 'spec.json'
+            spec.write_text(json.dumps({'types': []}))
+            run = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec), '--dry-run'],
+                                 cwd=tmp, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('types must be a non-empty list', run.stderr)
+
+    def test_writes_are_refused_unless_the_project_allows_backend_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / '.claude').mkdir()
+            spec = Path(tmp) / 'spec.json'
+            spec.write_text(json.dumps(self.GOOD))
+            for config in ({}, {'backend': {'mode': 'existing'}}):
+                (Path(tmp) / '.claude' / 'frontend.config.json').write_text(json.dumps(config))
+                run = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec)],
+                                     cwd=tmp, capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                self.assertIn('backend changes are off', run.stderr)
+                self.assertIn('Nothing was written', run.stderr)
+
+    def test_export_candidates_are_git_config_folders_relative_to_the_docroot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder, uuid in (('config/sync', 'aaa-1'), ('config/sites/b/sync', 'bbb-2'),
+                                 ('web/sites/default/files/sync', 'ccc-3')):
+                (root / folder).mkdir(parents=True)
+                (root / folder / 'system.site.yml').write_text("uuid: %s\nname: X\n" % uuid)
+                (root / folder / 'core.extension.yml').write_text('module: {}\n')
+            (root / 'web').mkdir(exist_ok=True)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
+            found = backend.export_candidates(root, root / 'web')
+            self.assertEqual(sorted((c['dir'], c['uuid']) for c in found),
+                             [('../config/sites/b/sync', 'bbb-2'), ('../config/sync', 'aaa-1')])
+
+
+class TestNodeContentTests(unittest.TestCase):
+    def test_content_file_must_have_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / 'c.json'
+            good.write_text(json.dumps({'fields': {'field_title': 'Hi'}}))
+            self.assertEqual(test_node.load_content(good)['fields']['field_title'], 'Hi')
+            bad = Path(tmp) / 'bad.json'
+            bad.write_text(json.dumps({'field_title': 'Hi'}))
+            with self.assertRaises(SystemExit):
+                test_node.load_content(bad)
+
+    def test_root_from_drupal_follows_the_docroot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.claude').mkdir()
+            (root / '.claude' / 'frontend.config.json').write_text(json.dumps({'docroot': 'docroot'}))
+            self.assertEqual(test_node.root_from_drupal(root), '..')
+            (root / '.claude' / 'frontend.config.json').write_text(json.dumps({'docroot': '.'}))
+            self.assertEqual(test_node.root_from_drupal(root), '.')
+
+
+class FigmaAssetTests(unittest.TestCase):
+    SCRIPT = SCRIPTS / 'figma_fetch.py'
+    DOC = {'nodes': {'1:1': {'document': {
+        'id': '1:1', 'name': 'Cards with images', 'type': 'COMPONENT', 'absoluteBoundingBox': {'width': 300, 'height': 200},
+        'layoutMode': 'HORIZONTAL', 'itemSpacing': 24, 'paddingTop': 48, 'paddingBottom': 48,
+        'children': [
+            {'id': '1:2', 'name': 'Card', 'type': 'FRAME', 'layoutMode': 'VERTICAL', 'itemSpacing': 8,
+             'cornerRadius': 12, 'children': [
+                 {'id': '1:3', 'name': 'Icon / calendar', 'type': 'INSTANCE', 'absoluteBoundingBox': {'width': 64, 'height': 64},
+                  'children': [{'id': '1:4', 'name': 'Vector', 'type': 'VECTOR'}]},
+                 {'id': '1:5', 'name': 'Title', 'type': 'TEXT', 'characters': 'Set a date',
+                  'style': {'fontFamily': 'Inter', 'fontWeight': 700, 'fontSize': 24, 'lineHeightPx': 32}}]},
+            {'id': '1:6', 'name': 'Photo', 'type': 'RECTANGLE', 'fills': [{'type': 'IMAGE'}]}]}}}}
+
+    def test_summary_lists_layout_and_exportable_images_but_not_the_root(self):
+        summary = figma_fetch.summarise(self.DOC['nodes']['1:1']['document'])
+        self.assertEqual([i['id'] for i in summary['images']], ['1:3', '1:6'])
+        self.assertEqual(summary['layout'][0]['gap'], 24)
+        self.assertEqual(summary['layout'][0]['padding'], [48, 0, 48, 0])
+        self.assertEqual(summary['layout'][1]['radius'], 12)
+        self.assertEqual(summary['texts'], ['Set a date'])
+
+    def test_parse_export(self):
+        self.assertEqual(figma_fetch.parse_export('12-40=Calendar Icon, 12:44'),
+                         {'12:40': 'calendar-icon', '12:44': '12-44'})
+        with self.assertRaises(ValueError):
+            figma_fetch.parse_export('not-an-id=x')
+
+    def test_export_writes_assets_without_sending_the_token_to_the_file_host(self):
+        import http.server
+        import threading
+        import urllib.parse as up
+        doc, seen = self.DOC, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('X-Figma-Token')))
+                port = self.server.server_port
+                if self.path.startswith('/v1/files/'):
+                    body = json.dumps(doc).encode()
+                elif self.path.startswith('/v1/images/'):
+                    q = up.parse_qs(up.urlparse(self.path).query)
+                    ids = q['ids'][0].split(',')
+                    body = json.dumps({'err': None, 'images': {
+                        i: f'http://127.0.0.1:{port}/file/{i.replace(":", "-")}.{q["format"][0]}' for i in ids}}).encode()
+                else:
+                    body = ('<svg id="%s"/>' % self.path).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = {**os.environ, 'FIGMA_API_BASE': f'http://127.0.0.1:{server.server_port}', 'FIGMA_API_KEY': 'test-token'}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'o'
+            run = subprocess.run([sys.executable, str(self.SCRIPT), 'https://www.figma.com/design/K/N?node-id=1-1',
+                                  '--out', str(out), '--export', '1:3=calendar,1-6=photo'],
+                                 capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn('/file/1-3.svg', (out / 'assets' / 'calendar.svg').read_text())
+            self.assertIn('/file/1-6.svg', (out / 'assets' / 'photo.svg').read_text())
+            self.assertEqual(json.loads(run.stdout)['assets']['calendar'], str(out / 'assets' / 'calendar.svg'))
+            for path, token in seen:
+                self.assertEqual(token, 'test-token' if path.startswith('/v1/') else None, path)
+
+    def test_bad_export_exits_2(self):
+        env = {**os.environ, 'FIGMA_API_KEY': 'x', 'FIGMA_API_BASE': 'http://127.0.0.1:1'}
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([sys.executable, str(self.SCRIPT), 'https://www.figma.com/design/K/N?node-id=1-1',
+                                  '--out', tmp, '--export', 'oops'], capture_output=True, text=True, env=env)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('--export expects', run.stderr)
+
+
+class TestPageRecordTests(unittest.TestCase):
+    def test_record_says_created_or_reused_and_where_content_came_from(self):
+        base = {'type': 'promo_cards', 'kind': 'paragraph', 'nid': 9, 'title': 't', 'url': 'https://x/node/9'}
+        created = test_node.page_record({**base, 'created': True, 'source': 'content'}, {})
+        self.assertEqual(created['action'], 'created')
+        self.assertIn('content file', created['content'])
+        reused = test_node.page_record({**base, 'created': False, 'source': 'existing'}, {})
+        self.assertEqual(reused['action'], 'reused')
+        self.assertEqual(reused['content'], 'kept as it was')
+        sample = test_node.page_record({**base, 'created': True, 'source': 'empty', 'filled': True}, {})
+        self.assertIn('sample text', sample['content'])
+
+    def summary_for(self, page=None, checks=None):
+        import run_summary
+        with tempfile.TemporaryDirectory() as tmp:
+            if page:
+                (Path(tmp) / 'test-page.json').write_text(json.dumps(page))
+            if checks:
+                (Path(tmp) / 'checks.json').write_text(json.dumps(checks))
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_summary.write(tmp, 'promo')
+            return (Path(tmp) / 'summary.md').read_text()
+
+    def test_summary_shows_the_test_page(self):
+        text = self.summary_for({'action': 'reused', 'nid': 514, 'type': 'promo_cards', 'content': 'kept as it was',
+                                 'url': 'https://x/promo', 'translations': {'ar': 'https://x/ar/promo'}})
+        self.assertIn('| test page | PASS | - | reused existing node 514 (promo_cards)', text)
+        self.assertIn('ar: https://x/ar/promo', text)
+        text = self.summary_for({'action': 'created', 'nid': 7, 'type': 'promo_cards', 'content': 'c', 'url': 'u'})
+        self.assertIn('created node 7', text)
+        self.assertIn('page given for this run', self.summary_for(checks={'url': 'https://x/p', 'widths': {}}))
+        self.assertIn('| test page | SKIPPED |', self.summary_for())
+
+    def test_readme_line_shows_the_test_page(self):
+        import component_doc
+        line = component_doc.test_page_line({'testUrl': 'https://x/p', 'testNid': 5, 'testAction': 'created',
+                                             'testUpdated': '2026-12-29', 'testType': 'promo_cards',
+                                             'testContent': 'kept as it was'})
+        self.assertEqual(line, 'node 5, created on 2026-12-29, type `promo_cards`: https://x/p (content: kept as it was)')
+        self.assertEqual(component_doc.test_page_line({}), 'none yet')
+
+    def test_register_keeps_type_and_action_for_the_next_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.claude').mkdir()
+            key = test_node.register(Path(tmp), 'strategic_cards', {'paragraph_view_mode': 'statement'},
+                                     {'type': 'strategic_cards', 'url': 'https://x/n/3', 'nid': 3, 'created': False,
+                                      'source': 'existing'})
+            entry = component_registry.load(Path(tmp))['components'][key]
+            self.assertEqual((entry['testType'], entry['testSet'], entry['testAction']),
+                             ('strategic_cards', {'paragraph_view_mode': 'statement'}, 'reused'))
+
+
 def has_pillow():
     try:
         import PIL  # noqa: F401
@@ -1187,6 +1414,7 @@ class VisualDiffTests(unittest.TestCase):
             result = json.loads((Path(tmp) / 'o' / 'visual-diff.json').read_text())
             self.assertEqual(result['offset'], [30, 10])
             self.assertLess(result['changedPercent'], 1)
+            self.assertEqual(result['matchPercent'], round(100 - result['changedPercent'], 2))
             for name in ('diff.png', 'side-by-side.png'):
                 self.assertTrue((Path(tmp) / 'o' / name).exists())
 
@@ -1356,6 +1584,60 @@ class LiveDrupalTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("'colour_illustration_cards' is not a paragraph type", run.stdout + run.stderr)
 
+
+    def test_backend_dry_run_plans_a_new_type_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = Path(tmp) / 'spec.json'
+            spec.write_text(json.dumps({'types': [{'type': 'fe_dry_probe', 'fields': [
+                {'name': 'field_fe_dry_probe_text', 'type': 'string'}]}]}))
+            for _ in range(2):
+                run = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec), '--dry-run', '--json'],
+                                     cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                plan = json.loads(run.stdout)['plan']
+                self.assertIn({'action': 'create', 'what': 'paragraph type fe_dry_probe'}, plan)
+
+    def test_backend_conflict_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = Path(tmp) / 'spec.json'
+            probe = {'types': [{'type': 'fe_dry_probe', 'fields': [{'name': 'field_fe_dry_probe_text', 'type': 'string'}]}]}
+            spec.write_text(json.dumps(probe))
+            listing = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec), '--dry-run', '--json'],
+                                     cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+            self.assertEqual(listing.returncode, 0, listing.stdout + listing.stderr)
+            existing = subprocess.run(['ddev', 'drush', 'php:eval',
+                                       'foreach (\\Drupal::service("entity_field.manager")->getFieldStorageDefinitions("paragraph") as $n => $d) '
+                                       '{ if (strpos($n, "field_") === 0 && $d->getType() === "string") { echo $n; break; } }'],
+                                      cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600).stdout.strip().splitlines()[-1]
+            probe['types'][0]['fields'] = [{'name': existing, 'type': 'text_long'}]
+            spec.write_text(json.dumps(probe))
+            run = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec), '--allow-create'],
+                                 cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn('CONFLICT', run.stdout)
+            self.assertIn('nothing was written', run.stdout)
+            again = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), str(spec), '--dry-run', '--json'],
+                                   cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+            self.assertIn({'action': 'create', 'what': 'paragraph type fe_dry_probe'}, json.loads(again.stdout)['plan'])
+
+    def test_backend_inspect_reads_existing_types(self):
+        run = subprocess.run([sys.executable, str(SCRIPTS / 'backend.py'), '--inspect', 'stats_highlight', '--json'],
+                             cwd=LIVE_PROJECT, capture_output=True, text=True, timeout=600)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        data = json.loads(run.stdout)
+        self.assertEqual(data['missing'], [])
+        self.assertEqual(data['types'][0]['type'], 'stats_highlight')
+        self.assertTrue(data['types'][0]['fields'])
+
+    def test_report_dir_records_a_reused_page(self):
+        self.run_node('stats_highlight', '--no-register')
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_node('stats_highlight', '--no-register', '--report-dir', tmp)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            record = json.loads((Path(tmp) / 'test-page.json').read_text())
+            self.assertEqual(record['action'], 'reused')
+            self.assertEqual(record['nid'], json.loads(run.stdout)[0]['nid'])
+            self.assertTrue(record['url'].startswith('http'))
 
 if __name__ == '__main__':
     unittest.main()

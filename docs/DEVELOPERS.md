@@ -46,6 +46,16 @@ Figma steps use the Framelink MCP when it works, and `figma_fetch.py` (Figma RES
 7. **Documentation.** `component_doc.py` writes the component README and screenshots.
    `regression.py` compares screenshots with the accepted baseline.
 
+**Build mode** (`/frontend build <figma-url>`) is the same run with the creation steps in front,
+all in one command with one approval (`references/figma-build.md`):
+`figma_fetch.py` (node, summary, PNG, `--export` assets) → analysis and token map →
+`backend.py --inspect` (read the existing fields) → plan files `SPEC.md` (field mapping, backend
+dependencies) and `content.json` → **the approval** → only with `--with-backend`: `backend.json`,
+`backend.py --allow-create` (types, fields, displays, host field, permissions, config export) →
+`test_node.py <type> --content content.json` (page with the Figma text and icons) → code, build,
+cache clear → visual QA (`visual_diff.py`, up to 2 fix rounds) with the three reviewers in
+parallel → auto-fixes → steps 4 to 7 above.
+
 Reports go to `<reportsDir>/<component>-<date>/`. Component docs go to `<componentDocs>/<component>/`.
 
 ## 3. Script reference
@@ -56,12 +66,14 @@ Reports go to `<reportsDir>/<component>-<date>/`. Component docs go to `<compone
 | `detect_project.py` | Detects docroot, theme, build, stack | Project tree | Config (`--write` to save) |
 | `component_files.py` | Finds files for a component | Name or path | Files (`--json`) |
 | `component_registry.py` | Component records, Figma links, test URLs | `frontend-registry.json` | Updated registry (atomic save) |
-| `test_node.py` | Creates or reuses test pages (calls drush) | Type, `--set`, config | JSON or table |
+| `test_node.py` | Creates or reuses test pages (calls drush) | Type, `--set`, `--content`, `--report-dir`, config | JSON or table; `test-page.json` (created/reused, nid, URL, content source) with `--report-dir`; registry `testType`, `testSet`, `testAction`, `testContent` |
+| `backend.py` | Reads existing types and fields (`--inspect`); with backend mode `create`, creates missing ones from a spec and exports only the touched config | `--inspect [types]`, or spec JSON with `--dry-run`, `--allow-create`, `--no-export`, `--export-dir` | Field listing or plan lines; exit 1 conflict or unknown type, 2 bad spec, 3 backend changes off |
+| `backend.php` | Does the Drupal work for `backend.py` | `$cfg` (base64 JSON) | JSON on stdout |
 | `test_node.php` | Creates or reconciles the test node | `$cfg` (base64 JSON) | JSON on stdout |
 | `paragraph_fill.php` | Fills empty fields on a test paragraph | `$fillcfg` (base64 JSON) | Text lines |
 | `playwright_check.mjs` | Screenshots, axe (with failing elements), errors, LCP | URL, component dir, `--report-dir`, `--scope` | `checks.json`, PNGs, `component-<width>.png` |
-| `figma_fetch.py` | Figma node and PNG from the REST API (MCP fallback) | Figma URL, `FIGMA_API_KEY`, `--out` | `node.json`, `summary.json`, `figma-<width>.png`; exit 2 no token, 1 API error |
-| `visual_diff.py` | Measured Figma vs render comparison (needs Pillow) | Reference PNG, render PNG, `--region` | `visual-diff.json`, `diff.png`, `side-by-side.png`; exit 3 without Pillow |
+| `figma_fetch.py` | Figma node and PNG from the REST API (MCP fallback) | Figma URL, `FIGMA_API_KEY`, `--out`, `--export id=name,...`, `--format` | `node.json`, `summary.json` (colours, fonts, texts, `layout`, `images`), `figma-<width>.png`, `assets/<name>.svg`; exit 2 no token or bad `--export`, 1 API error |
+| `visual_diff.py` | Measured Figma vs render comparison (needs Pillow) | Reference PNG, render PNG, `--region` | `visual-diff.json` (`changedPercent`, `matchPercent`), `diff.png`, `side-by-side.png`; exit 3 without Pillow |
 | `twig_lint.py` | Twig syntax check with the site's Drush command | Template paths | PASS/FAIL/SKIPPED; exit 0, 1, 2 bad path, 3 no command |
 | `interactions.mjs` | Interaction checks at each width | URL, `--widths`, `--report-dir` | `interactions.json` |
 | `page_prep.mjs` | Closes popups before checks (shared by both browser scripts) | `pagePrep` config, `--click`, `--hide` | `pagePrep` and `overlays` per width in `checks.json` |
@@ -94,6 +106,7 @@ overwrites it afterwards. These keys are read by the tools:
 | `rtl` | Build and review | Whether RTL twins exist |
 | `screenshotNode` | Browser checks, `--verify` | Node 20+ binary (newest nvm Node 20+ on install). Node 16 fails |
 | `screenshotChrome` | Browser checks | Optional path to Chrome |
+| `backend` | `backend.py` | `mode`: `"existing"` (default when missing) refuses every write with exit 3, so only `--inspect` and `--dry-run` work; `"create"` allows writes (or `--allow-create` per run, which the skill passes only for `--with-backend`). `configDir`: config folder for exports, relative to the project. Without it: the site's sync folder when git tracks it, else the one git-tracked folder whose `system.site.yml` uuid matches the site, else no export (it warns) |
 | `testNodes` | `test_node.py` | `contentType`, `paragraphField`, `layoutContentType`, `referenceNode`, `titlePrefix`, `languages` |
 | `reportsDir` | Reports | Where review folders go |
 | `componentDocs` | Component docs | Defaults to `<theme>/docs/components` |
@@ -146,6 +159,37 @@ JSON from a `try`/`catch` around the script, so Drush log noise never hides them
 
 **Reuse.** A run looks for an existing node with the exact title and reuses it. It never
 creates a second node with the same title.
+
+**Recording.** `test_node.php` returns `created` (true only when the node was new). With
+`--report-dir`, `test_node.py` writes `test-page.json` into the run's report folder;
+`run_summary.py` turns it into the first "test page" row (created or reused, node id, type,
+content source, URL), and `component_doc.py` shows the same from the registry. Component mode
+re-runs `test_node.py` with the registered `testType`/`testSet` every time, so a reused page is
+recorded too. A page given with `--url` shows as "page given for this run".
+
+**Content (`--content`).** With a content file the paragraph or block is built from the given
+values instead of copied, so a brand-new type renders fully and the page matches the Figma text
+for the measured comparison. On an existing test node the paragraph or block is replaced; the node
+is reused. Text gets the first available of `basic_html`, `full_html`, `restricted_html`. Image
+values (`{"file", "alt"}`, path relative to the project) are copied to `public://fe-workflow/`
+and wrapped in a media item when the field references media. Nested paragraphs are created
+unsaved and saved with the host, so their parent fields are set. File paths are resolved inside
+the PHP process through `rootFromDrupal` (the project relative to the Drupal root), which works
+in DDEV and on a plain host.
+
+**Backend (`backend.py`).** Read-only by default: `--inspect` lists types, fields (type,
+required, cardinality, targets, allowed values), view modes, the node fields a paragraph is
+allowed in, and the content count. The mode check runs before the spec is even read, so a
+project in `existing` mode can never be written by accident. In `create` mode: two phases in one drush call: plan everything, then write only if
+there is no conflict and it is not a dry run. Existing types and fields are always reused; an
+existing storage with another type (or another reference target) is a conflict. A list field
+that exists without some of the spec's values is a warning, never changed. The top paragraph is
+added to the host field (`spec.host`, else `testNodes`, else the node paragraph field that already
+accepts the most types); a host using `negate` gets the type removed from its exclude list. View
+permissions are granted only when `paragraphs_type_permissions` is on. The export reads from
+`config.storage.export` (so config_split and config_ignore still apply) and writes only the
+touched names with `FileStorage`; it never deletes files. The export folder rule is in section 4
+(`backend`).
 
 **Fill.** When a page is newly created, `paragraph_fill.php` fills empty fields with sample
 content. It finds the node by the exact title and uses the configured host field. It never

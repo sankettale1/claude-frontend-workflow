@@ -6,18 +6,23 @@ Use it when the MCP is not connected, or returns 403 because its own key is old.
 Usage:
   python3 .claude/skills/frontend/scripts/figma_fetch.py <figma-url> --out <dir> [--scale 1]
   python3 .claude/skills/frontend/scripts/figma_fetch.py --file <fileKey> --node <1:2> --out <dir>
+  python3 .claude/skills/frontend/scripts/figma_fetch.py <figma-url> --out <dir> \
+          --export "12:40=calendar,12:44=lightbulb" [--format svg|png]
 
 The token is read from the FIGMA_API_KEY environment variable only. It is never printed or
 written to a file. Writes into <dir>:
   node.json            the node as the API returns it
   figma-<width>.png    the node exported as PNG (transparent areas stay transparent)
-  summary.json         colours, fonts and text found in the node, for the token map
+  summary.json         colours, fonts, text and layout found in the node, for the token map
+  assets/<name>.svg    with --export: the listed child nodes (icons, illustrations, photos), by
+                       node id (find the ids in node.json or summary.json "images")
 
 Exit codes: 0 ok, 1 API or network error, 2 bad arguments or no token.
 """
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -64,8 +69,27 @@ def hex_colour(c):
 
 def summarise(doc):
     colours, fonts, texts = Counter(), Counter(), []
+    layout, images = [], []
 
-    def walk(node):
+    def walk(node, depth=0):
+        if node.get('layoutMode') and node.get('layoutMode') != 'NONE':
+            box = node.get('absoluteBoundingBox') or {}
+            layout.append({k: v for k, v in {
+                'id': node.get('id'), 'name': node.get('name'), 'direction': node['layoutMode'].lower(),
+                'gap': node.get('itemSpacing'),
+                'padding': [node.get('paddingTop', 0), node.get('paddingRight', 0),
+                            node.get('paddingBottom', 0), node.get('paddingLeft', 0)],
+                'radius': node.get('cornerRadius'), 'width': box.get('width'), 'height': box.get('height'),
+            }.items() if v not in (None, [0, 0, 0, 0])})
+        photo = any(f.get('type') == 'IMAGE' for f in node.get('fills') or [])
+        named = re.search(r'icon|illustration|logo|image|img|photo|picture', node.get('name', ''), re.I)
+        leaf_art = node.get('type') in ('VECTOR', 'BOOLEAN_OPERATION', 'GROUP')
+        descend = True
+        if depth and (photo or (named and (leaf_art or node.get('type') in ('INSTANCE', 'COMPONENT', 'FRAME')))):
+            box = node.get('absoluteBoundingBox') or {}
+            images.append({'id': node.get('id'), 'name': node.get('name'), 'type': node.get('type'),
+                           'photo': photo, 'width': box.get('width'), 'height': box.get('height')})
+            descend = not (leaf_art or node.get('type') == 'INSTANCE')
         for fill in node.get('fills') or []:
             if fill.get('type') == 'SOLID' and fill.get('visible', True):
                 colours[hex_colour(fill['color'])] += 1
@@ -77,8 +101,9 @@ def summarise(doc):
             fonts['%s %s %spx/%s' % (style.get('fontFamily'), style.get('fontWeight'),
                                      style.get('fontSize'), style.get('lineHeightPx'))] += 1
             texts.append(node.get('characters', ''))
-        for child in node.get('children') or []:
-            walk(child)
+        if descend:
+            for child in node.get('children') or []:
+                walk(child, depth + 1)
 
     walk(doc)
     box = doc.get('absoluteBoundingBox') or {}
@@ -89,7 +114,45 @@ def summarise(doc):
         'colours': [{'hex': h, 'count': n} for h, n in colours.most_common()],
         'fonts': [{'font': f, 'count': n} for f, n in fonts.most_common()],
         'texts': texts,
+        'layout': layout,
+        'images': images,
     }
+
+
+def export_assets(file_key, wanted, out, token, fmt='svg', scale=1):
+    """wanted: {node_id: name}. Writes out/assets/<name>.<fmt> and returns {name: path}."""
+    folder = Path(out) / 'assets'
+    folder.mkdir(parents=True, exist_ok=True)
+    ids = urllib.parse.quote(','.join(wanted), safe='')
+    extra = '&svg_include_id=false&svg_simplify_stroke=true' if fmt == 'svg' else '&scale=%s' % scale
+    images = request(f'{API_BASE}/v1/images/{file_key}?ids={ids}&format={fmt}{extra}', token)
+    if images.get('err'):
+        raise FigmaError(f"Figma could not export the assets: {images['err']}")
+    urls = images.get('images') or {}
+    written = {}
+    for node_id, name in wanted.items():
+        url = urls.get(node_id)
+        if not url:
+            raise FigmaError(f'Figma returned no image for node {node_id} ({name}).')
+        path = folder / f'{name}.{fmt}'
+        path.write_bytes(request(url, None, raw=True))
+        written[name] = str(path)
+    return written
+
+
+def parse_export(text):
+    wanted = {}
+    for part in (text or '').split(','):
+        part = part.strip()
+        if not part:
+            continue
+        node_id, _, name = part.partition('=')
+        node_id = node_id.strip().replace('-', ':')
+        name = re.sub(r'[^a-z0-9_-]+', '-', (name or node_id).strip().lower()).strip('-')
+        if not re.match(r'^[0-9]+:[0-9]+$', node_id) or not name:
+            raise ValueError(part)
+        wanted[node_id] = name
+    return wanted
 
 
 def fetch(file_key, node_id, out, token, scale=1):
@@ -125,6 +188,8 @@ def main(argv=None):
     ap.add_argument('--node', help='node id, e.g. 8:5484 or 8-5484')
     ap.add_argument('--out', required=True, help='folder for node.json, summary.json and the PNG')
     ap.add_argument('--scale', type=float, default=1, help='PNG export scale (default 1)')
+    ap.add_argument('--export', help='child nodes to export as files: "12:40=calendar,12:44=bulb"')
+    ap.add_argument('--format', choices=['svg', 'png'], default='svg', help='format for --export (default svg)')
     args = ap.parse_args(argv)
 
     file_key, node_id = args.file, args.node
@@ -143,7 +208,14 @@ def main(argv=None):
               'shell first; never put it in a file in the repository.', file=sys.stderr)
         return 2
     try:
+        wanted = parse_export(args.export)
+    except ValueError as e:
+        print(f'figma_fetch: --export expects "node-id=name,...", got: {e}', file=sys.stderr)
+        return 2
+    try:
         result = fetch(file_key, node_id, args.out, token, args.scale)
+        if wanted:
+            result['assets'] = export_assets(file_key, wanted, args.out, token, args.format, args.scale)
     except FigmaError as e:
         print(f'figma_fetch: {e}', file=sys.stderr)
         return 1

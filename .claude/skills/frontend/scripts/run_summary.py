@@ -4,8 +4,9 @@
 Usage:
   python3 .claude/skills/frontend/scripts/run_summary.py <report-folder> [--component <name>]
 
-Reads, when present: report.json (reviewer findings), checks.json (Playwright: accessibility,
-console, HTTP errors, LCP) and interactions.json. Writes summary.md next to them.
+Reads, when present: report.json (reviewer findings), test-page.json (test node created or
+reused, with node id and URL), checks.json (Playwright: accessibility, console, HTTP errors, LCP)
+and interactions.json. Writes summary.md next to them.
 
 Statuses:  PASS  FAIL  WARN  SKIPPED  and, for accessibility, NEW  KNOWN  GREW.
 Categories, so a failure is never mistaken for another kind of problem:
@@ -105,6 +106,20 @@ def accessibility_rows(checks, known):
     return rows
 
 
+def test_page_rows(page, checks):
+    if page:
+        verb = 'created' if page.get('action') == 'created' else 'reused existing'
+        detail = f"{verb} node {page.get('nid')} ({page.get('type')}); content: {page.get('content')}; {page.get('url')}"
+        langs = page.get('translations') or {}
+        if langs:
+            detail += '; ' + ', '.join(f'{k}: {v}' for k, v in langs.items())
+        return [('test page', 'PASS', '', detail)]
+    url = (checks or {}).get('url')
+    if url:
+        return [('test page', 'PASS', '', f'page given for this run (no test node record): {url}')]
+    return [('test page', 'SKIPPED', 'environment', 'no test page and no page URL for this run')]
+
+
 def prep_rows(checks):
     rows = []
     hint = ('add its accept/close button to pagePrep.click (or the element to pagePrep.hide) '
@@ -190,7 +205,7 @@ def write(folder, component):
     else:
         lines += ['SKIPPED: no report.json in this folder (reviews not run).', '']
 
-    rows = []
+    rows = test_page_rows(read(folder / 'test-page.json'), checks)
     if checks is not None:
         rows += prep_rows(checks)
         rows += accessibility_rows(checks, known)

@@ -11,13 +11,21 @@ name decides which; --kind forces one when a name is both.
   test_node.py <block> --set view_mode=compact              a view mode of a block type
   test_node.py <type> --kind block            force paragraph or block
   test_node.py <type> --languages ar          also create translations
+  test_node.py <type> --content content.json  show these values (e.g. the Figma texts and icons)
+  test_node.py <type> --report-dir <folder>   also record created/reused, node id and URL for the report
   test_node.py <type> --dry-run               show what would happen; change nothing
   test_node.py --list                         paragraph and block types that can be rendered
   test_node.py --all [--languages ar]         one test node per type
 
 A test node is a published node (title "[FE workflow test] <type> [<variant>]") that
-holds one paragraph or one block of the type, copied from the newest existing one. Running it again reuses the node, so nothing is
-duplicated. Each run also republishes the node, fixes its domain access and creates
+holds one paragraph or one block of the type, copied from the newest existing one. With
+--content it is built from the given values instead, so the page shows the design's real texts
+and images (and a brand-new type with no content yet renders fully). Running it again reuses the
+node, so nothing is duplicated; with --content the paragraph or block on it is replaced.
+
+Content file: {"fields": {"field_title": "Four steps", "field_text": "<p>Text</p>",
+  "field_icon": {"file": "path/from/project/icon.svg", "alt": ""},
+  "field_cards": [{"type": "promo_card", "fields": {"field_title": "One"}}]}} Each run also republishes the node, fixes its domain access and creates
 the requested translations. The English URL is registered as the component's test URL
 in .claude/frontend-registry.json (use --no-register to skip).
 
@@ -35,6 +43,8 @@ Settings come from the optional "testNodes" block in .claude/frontend.config.jso
 import argparse
 import base64
 import json
+import os
+from datetime import date
 import re
 import shutil
 import subprocess
@@ -126,13 +136,34 @@ def list_types(root, conf):
                           'languages': [], 'type': ''})
 
 
-def ensure_node(root, conf, ptype, sets, languages, dry_run, kind=None):
+def root_from_drupal(root):
+    cfg = load_config(root)
+    doc = cfg.get('docroot')
+    if doc is None:
+        for d in ('web', 'docroot', 'html', 'public', '.'):
+            if (root / d / 'core' / 'lib' / 'Drupal.php').is_file():
+                doc = d
+                break
+    return os.path.relpath(root, root / (doc or '.'))
+
+
+def load_content(path):
+    try:
+        content = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        fail('cannot read the content file: %s' % e)
+    if not isinstance(content, dict) or not isinstance(content.get('fields'), dict):
+        fail('the content file must look like {"fields": {"field_x": "value"}}')
+    return content
+
+
+def ensure_node(root, conf, ptype, sets, languages, dry_run, kind=None, content=None):
     if not conf['localUrl']:
         fail('localUrl is not set in .claude/frontend.config.json. Set it to the site URL (for DDEV, see `ddev describe`).')
     data = {'list': False, 'dryRun': dry_run, 'type': ptype, 'set': sets, 'host': conf['host'],
             'layoutHost': conf['layoutHost'], 'kind': kind or '',
             'titlePrefix': conf['titlePrefix'], 'referenceNode': conf['referenceNode'],
-            'languages': languages}
+            'languages': languages, 'content': content, 'rootFromDrupal': root_from_drupal(root)}
     result = php_run(root, data)
     base = conf['localUrl'].rstrip('/')
     if result.get('nid') is not None:
@@ -164,9 +195,38 @@ def label_for(ptype, sets):
     return ' '.join([ptype] + list(sets.values()))
 
 
+CONTENT_WORDS = {
+    'existing': 'kept as it was',
+    'content': 'from the content file (the design texts and images)',
+    'copied': 'copied from the newest existing item of this type',
+    'empty': 'empty (nothing to copy)',
+}
+
+
+def page_record(result, sets):
+    content = CONTENT_WORDS.get(result.get('source'), result.get('source'))
+    if result.get('filled'):
+        content = 'sample text (nothing to copy)'
+    return {
+        'type': result['type'], 'kind': result.get('kind'), 'set': sets, 'nid': result['nid'],
+        'title': result.get('title'), 'url': result['url'],
+        'action': 'created' if result.get('created') else 'reused',
+        'content': content, 'translations': result.get('translationUrls') or {},
+        'date': str(date.today()),
+    }
+
+
+def write_record(report_dir, record):
+    folder = Path(report_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'test-page.json').write_text(json.dumps(record, indent=1))
+
+
 def register(root, ptype, sets, result):
     name = slug(label_for(ptype, sets))
-    set_test_url(root, name, result['url'], result['nid'])
+    record = page_record(result, sets)
+    set_test_url(root, name, result['url'], result['nid'], {
+        'testType': ptype, 'testSet': sets, 'testAction': record['action'], 'testContent': record['content']})
     return name
 
 
@@ -188,6 +248,7 @@ def describe(result):
     if result.get('dryRun'):
         return '%-40s %s (nid %s)' % (result['type'], result['action'], result.get('nid') or '-')
     extra = ' (filled empty fields)' if result.get('filled') else ''
+    extra = (' created' if result.get('created') else ' reused') + extra
     ar = ''.join('  %s: %s' % (lang, url) for lang, url in (result.get('translationUrls') or {}).items())
     return '%-40s nid %-8d %-8s %s%s%s' % (result['type'], result['nid'], result['source'], result['url'], ar, extra)
 
@@ -200,6 +261,9 @@ def main(argv=None):
                         help='component name, e.g. timeline-component (same as a paragraph type)')
     parser.add_argument('--set', action='append', default=[], metavar='FIELD=VALUE',
                         help='set a top-level paragraph field, e.g. paragraph_view_mode=statement')
+    parser.add_argument('--report-dir', metavar='DIR',
+                        help='write test-page.json (created or reused, node id, URL) into this report folder')
+    parser.add_argument('--content', metavar='FILE', help='JSON with the field values to show')
     parser.add_argument('--languages', default=None, help='comma-separated translations, e.g. ar')
     parser.add_argument('--dry-run', action='store_true', help='show what would happen; write nothing')
     parser.add_argument('--no-register', action='store_true', help='do not record the URL in the registry')
@@ -245,15 +309,22 @@ def main(argv=None):
     for ptype in types:
         if not TYPE_RE.match(ptype):
             fail('invalid paragraph type name: ' + ptype)
+    content = load_content(args.content) if args.content else None
+    if content and len(types) != 1:
+        fail('--content works with one type at a time')
+    if args.report_dir and len(types) != 1:
+        fail('--report-dir works with one type at a time')
 
     results = []
     for ptype in types:
-        result = ensure_node(root, conf, ptype, sets, languages, args.dry_run, kinds.get(ptype))
+        result = ensure_node(root, conf, ptype, sets, languages, args.dry_run, kinds.get(ptype), content)
         if not args.dry_run and not args.no_register and result.get('url'):
             try:
                 result['registeredAs'] = register(root, ptype, sets, result)
             except RegistryError as err:
                 fail('node created, but the registry could not be updated: %s' % err)
+        if not args.dry_run and args.report_dir and result.get('nid') is not None:
+            write_record(args.report_dir, page_record(result, sets))
         results.append(result)
 
     if args.json:

@@ -133,14 +133,19 @@ def cmd_remove(root, name, confirmed):
     return 0
 
 
-def set_test_url(root, name, url, nid=None):
-    """Store the test URL of a component (other fields are kept). Used by test_node.py too."""
+def set_test_url(root, name, url, nid=None, extra=None):
+    """Store the test URL of a component (other fields are kept). Used by test_node.py too.
+
+    extra: optional testType, testSet, testAction (created/reused) and testContent."""
     data = load(root)
     key = slug(name)
     entry = data['components'].get(key, {'name': key, 'created': str(date.today()), 'notes': []})
     entry['testUrl'] = url
     if nid is not None:
         entry['testNid'] = int(nid)
+    for k, v in (extra or {}).items():
+        if v is not None:
+            entry[k] = v
     entry['testUpdated'] = str(date.today())
     data['components'][key] = entry
     data['updated'] = str(date.today())
@@ -157,7 +162,8 @@ def cmd_test_url(root, name, url, nid, as_json):
     entry = load(root)['components'].get(key) or {}
     found = entry.get('testUrl')
     if as_json:
-        print(json.dumps({'name': key, 'testUrl': found, 'testNid': entry.get('testNid')}, indent=2))
+        print(json.dumps({'name': key, 'testUrl': found, 'testNid': entry.get('testNid'),
+                          'testType': entry.get('testType'), 'testSet': entry.get('testSet') or {}}, indent=2))
     elif found:
         print(found)
     else:
