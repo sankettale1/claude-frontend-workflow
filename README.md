@@ -302,6 +302,46 @@ when its colour is visibly off (more than 48 of 255 in red, green or blue).
 
 ## 7. Read the results
 
+### Browser checks (Playwright)
+
+Playwright is the part of the workflow that **opens your page in a real Chrome browser and checks
+it like a visitor would**. The reviews read the code; Playwright looks at the finished page. It
+only looks, clicks and records: it never changes code or the site. It needs your site running
+(`ddev start`) and Node 20 or newer.
+
+**Screenshots and page checks** (`playwright_check.mjs`). It opens the test page at **390px**
+(mobile), **768px** (tablet) and **1440px** (desktop). At each width:
+
+| Step | What it does | Why |
+|---|---|---|
+| Speed (LCP) | Loads the page 3 times and times how long the main content takes to appear, then averages them | Shows if the component made the page slower |
+| Close popups | Presses cookie banners, age checks and anything listed in `pagePrep`, and hides chat widgets | So screenshots show the component, not a popup |
+| Overlay check | Warns if something still covers 40% or more of the screen | You know a screenshot may be blocked |
+| Screenshots | The full page (`mobile.png`, `tablet.png`, `desktop.png`) and the component alone (`component-<width>.png`) | For the docs, the baseline and the Figma comparison |
+| Accessibility (axe) | Scans the page for WCAG problems and counts which are inside your component | Problems in the component FAIL; header or footer problems are only WARN |
+| Errors | Records JavaScript errors and files that failed to load (404s) | Catches broken scripts and missing files |
+
+It also checks that the component is really on the page; if not, that is a FAIL. Results go to
+`checks.json`.
+
+**Clicks and keyboard** (`interactions.mjs`). At the same widths it clicks carousel arrows, tabs
+and accordion buttons, and tries them with the keyboard, then checks the right thing happened
+(the slide moved, the tab opened, the panel expanded). Results go to `interactions.json`. Other
+kinds of widgets are reported as SKIPPED, not failed.
+
+**Where the results go**
+- `summary.md`: each check becomes one PASS, FAIL, WARN or SKIPPED line (see below).
+- Figma comparison: the component screenshot is measured against the Figma picture (match %).
+- Regression: the screenshots become the baseline; later runs that look different ask you to
+  accept or fix.
+- The component README shows the three screenshots.
+
+For example, on one site an age-check popup covered every screenshot until its button was added
+to `pagePrep`; on another, the checks confirmed the carousel arrows and keyboard worked with no
+JavaScript errors and no accessibility problems inside the component.
+
+### The summary
+
 Each run makes a folder, `<reportsDir>/<component>-<date>/`. Start with **`summary.md`**: one line
 per check.
 
